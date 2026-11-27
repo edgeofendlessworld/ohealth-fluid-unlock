@@ -612,7 +612,13 @@ final class FluidTemplateRouter {
         spec.legacyB1 = mainText;
         spec.legacyC1 = subText.isEmpty() ? mainText : subText;
         spec.defaultC = mainText;
-        spec.stateFingerprint = turnAngle(all);
+
+        // 导航震动指纹：转向动作变化 + 临近路口/目的地距离分档（100m / 30m / 5m 各震一次）
+        final int angle = turnAngle(all);
+        final boolean arriving = all.contains("到达") || all.contains("目的地");
+        final int meters = distanceMeters(title, body);
+        final int distBucket = (angle != 0 || arriving) ? navDistanceBucket(meters) : 0;
+        spec.stateFingerprint = angle * 16 + (arriving ? 8 : 0) + distBucket;
         return spec;
     }
 
@@ -759,6 +765,39 @@ final class FluidTemplateRouter {
             unit = "米";
         }
         return m.group(1) + unit;
+    }
+
+    /** 提取文案中第一个距离并统一换算成米；解析不到返回 -1。 */
+    static int distanceMeters(String title, String text) {
+        final String all = (title == null ? "" : title) + " " + (text == null ? "" : text);
+        final Matcher m = DISTANCE_PATTERN.matcher(all);
+        if (!m.find()) {
+            return -1;
+        }
+        try {
+            final double val = Double.parseDouble(m.group(1));
+            final String unit = m.group(2);
+            if ("公里".equals(unit) || "千米".equals(unit) || "km".equalsIgnoreCase(unit)) {
+                return (int) Math.round(val * 1000.0);
+            }
+            return (int) Math.round(val);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /** 导航临近路口距离分档：>100m → 0，≤100m → 1，≤30m → 2，≤5m → 3。 */
+    private static int navDistanceBucket(int meters) {
+        if (meters < 0 || meters > 100) {
+            return 0;
+        }
+        if (meters <= 5) {
+            return 3;
+        }
+        if (meters <= 30) {
+            return 2;
+        }
+        return 1;
     }
 
     static String turnLabel(String text) {
