@@ -137,18 +137,23 @@ final class FluidTemplateRouter {
         final String cardTitle = title.isEmpty() ? "取码提醒" : title;
         final String detail = body.isEmpty() ? cardTitle : body;
 
-        // FluidExpandTemplate3 (access-code): B4=大号取码，B1=标题，C1/C2=详情，B=桌面指示窗
+        // 手表 Le6/b0;->d (access-code 分支) 严格映射：
+        //   C1 (hash 2126) -> a1 (第一大号取码文本)
+        //   C2 (hash 2127) -> b1 (第二行副文)
+        //   B1 (hash 2095) -> c1 (第三行标题/来源)
+        //   D20            -> Z0 (取码图标)
+        spec.addText("C1", !displayCode.isEmpty() ? displayCode : cardTitle, 0xFFFFFFFF, 0);
+        spec.addText("C2", detail, 0xCCFFFFFF, 0);
+        spec.addText("B1", cardTitle, 0xFFFFFFFF, 0);
         if (!displayCode.isEmpty()) {
             spec.addText("B4", displayCode, 0xFFFFFFFF, 0);
         }
-        spec.addText("B1", cardTitle, 0xFFFFFFFF, 0);
-        spec.addText("C1", detail, 0xCCFFFFFF, 0);
-        spec.addText("C2", detail, 0xCCFFFFFF, 0);
 
         spec.indicatorText = displayCode.isEmpty() ? shortSummary(cardTitle, 6) : displayCode;
         spec.addText("B", spec.indicatorText, 0xFFFFD166, 0);
 
         final byte[] icon = appIcon != null ? appIcon : drawBadgePng("码", 0xFFFF9800, 120);
+        spec.addImage("D20", icon, false);
         spec.addImage("D1", icon, false);
         spec.addImage("A1", icon, false);
 
@@ -559,11 +564,15 @@ final class FluidTemplateRouter {
 
     private static FluidTemplateSpec buildNavigation(String pkg, String title, String body,
                                                      byte[] appIcon) {
-        final FluidTemplateSpec spec = new FluidTemplateSpec("navigation", "center:compat");
+        // 必须用 center:common（不能用 center:compat！compat 会被手表降级成单行文字卡）。
+        // center:common 且无进度条时，手表 FluidDetailsView 会走 FluidExpandTemplate3（Lf2/d;->G），
+        // 渲染为「左侧大图标 + 42sp 大号主标题 (B1) + 副标题 (C2/C1)」的原生导航卡片样式。
+        final FluidTemplateSpec spec = new FluidTemplateSpec("navigation", "center:common");
         final String all = title + " " + body;
 
-        spec.addText("B1", title.isEmpty() ? "导航中" : title);
+        spec.addText("B1", title.isEmpty() ? "导航中" : title, 0xFFFFFFFF, 0);
         if (!body.isEmpty()) {
+            spec.addText("C2", body, 0xCCFFFFFF, 0);
             spec.addText("C1", body, 0xCCFFFFFF, 0);
         }
 

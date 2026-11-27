@@ -136,6 +136,16 @@ public final class FluidUnlockModule extends XposedModule {
         hookBool(cl, "com.heytap.health.watch.notification.t0", "H1");
         hookInt(cl, "com.heytap.health.watch.notification.t0", "q", 1);
 
+        // 4c) 禁用 compat 降级闸门（isNewPbFieldCompat / 6.11.10 zs.f1#o3）：
+        //     当手表能力返回 isNewPbFieldCompat=true 时，ConverterWorker (jg0.f#f) 会把除 3 个
+        //     出行应用外的全部卡片强行覆盖成 "center:compat"；而手表收到 compat 后会直接清零
+        //     allSteps/currentStep（进度条消失）并退化成单行兼容卡。必须强制为 false 才能透传
+        //     KEY_TYPES（center:common / center:access-code / center:public-transit1 等）。
+        hookFalse(cl, "zs.f1", "o3");
+        hookFalse(cl, base, "isNewPbFieldCompat");
+        hookFalse(cl, "com.heytap.health.watch.notification.impl.ability.NotificationAbility$Info",
+                "isNewPbFieldCompat");
+
         // 5) 具体实现类：按方法名容错查找，缺失即跳过。
         //    不同机型/版本覆写情况不同，这里不做精确签名匹配。
         final String[] impls = {
@@ -373,13 +383,21 @@ public final class FluidUnlockModule extends XposedModule {
 
     /** 把返回 boolean 的方法强制为 true（精确签名，兼容按名查找）。 */
     private void hookBool(ClassLoader cl, String className, String methodName, String... paramTypes) {
+        hookBoolValue(cl, className, methodName, true, paramTypes);
+    }
+
+    /** 把返回 boolean 的方法强制为 false（用于关闭强制降级成 center:compat 的开关）。 */
+    private void hookFalse(ClassLoader cl, String className, String methodName, String... paramTypes) {
+        hookBoolValue(cl, className, methodName, false, paramTypes);
+    }
+
+    private void hookBoolValue(ClassLoader cl, String className, String methodName,
+                               boolean targetValue, String... paramTypes) {
         final Method m = findMethod(cl, className, methodName, paramTypes);
         if (m == null) {
             return;
         }
         hook(m).intercept(chain -> {
-            // 先把真实返回值跑出来再覆盖：日志里的 original 才是设备的真实能力，
-            // 是判断「这表到底支不支持」的唯一证据（只看 -> true 等于什么都没看到）。
             String original;
             try {
                 original = String.valueOf(chain.proceed());
@@ -387,10 +405,11 @@ public final class FluidUnlockModule extends XposedModule {
                 original = "threw:" + t.getClass().getSimpleName();
             }
             logOnce(className + "#" + methodName,
-                    "[GATE] " + className + "#" + methodName + " -> true (original=" + original + ")");
-            return Boolean.TRUE;
+                    "[GATE] " + className + "#" + methodName + " -> " + targetValue
+                            + " (original=" + original + ")");
+            return Boolean.valueOf(targetValue);
         });
-        log(Log.INFO, TAG, "hooked bool  : " + className + "#" + methodName);
+        log(Log.INFO, TAG, "hooked bool  : " + className + "#" + methodName + " -> " + targetValue);
     }
 
     /** 把返回 int 的方法强制为指定值。 */
