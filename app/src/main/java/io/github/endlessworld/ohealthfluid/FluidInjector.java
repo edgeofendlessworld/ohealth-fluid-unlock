@@ -6,13 +6,21 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
 import android.os.Bundle;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.RemoteViews;
+import android.widget.TextView;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 把第三方应用的通知转成流体云卡片，直接喂给 OPPO 健康的外部注入通道。
@@ -53,8 +61,14 @@ final class FluidInjector {
      * 根据通知内容构造对应的原生流体云模板规格（同时返回状态指纹供震动判定）。
      */
     static FluidTemplateSpec buildSpec(String pkg, String title, String text) {
+        return buildSpec(pkg, title, text, null);
+    }
+
+    static FluidTemplateSpec buildSpec(String pkg, String title, String text,
+                                       StatusBarNotification sbn) {
         final byte[] icon = appIconPng(pkg);
-        return FluidTemplateRouter.route(pkg, title, text, icon);
+        final byte[] notifIcon = sbn != null ? extractNotificationIconPng(sbn) : null;
+        return FluidTemplateRouter.route(pkg, title, text, icon, notifIcon);
     }
 
     /**
@@ -310,13 +324,28 @@ final class FluidInjector {
         final Notification n = sbn.getNotification();
         final Bundle extras = n.extras;
 
+        // 1) 优先从自定义 RemoteViews（bigContentView / contentView）提取真实 UI 文案：
+        //    百度地图、高德地图、美团、滴滴等实时通知常把转向/距离/剩余时间画在 RemoteViews 里，
+        //    而 EXTRA_TITLE/EXTRA_TEXT 里只有占位词（如 "正在骑行导航" / "百度地图 正在骑行导航"）。
+        final List<String> rvTexts = extractRemoteViewsTexts(sbn);
+        if (!rvTexts.isEmpty()) {
+            final String rvTitle = rvTexts.get(0);
+            final StringBuilder rvBody = new StringBuilder();
+            for (int i = 1; i < rvTexts.size(); i++) {
+                appendUnique(rvBody, rvTexts.get(i));
+            }
+            Log.i(TAG, "[BRIDGE] rvTexts=" + rvTexts);
+            return new String[]{rvTitle, rvBody.toString()};
+        }
+
+        // 2) 回退到标准 Notification.extras
         String title = "";
         final StringBuilder joined = new StringBuilder();
 
         if (extras != null) {
-            title = str(extras.getCharSequence(Notification.EXTRA_TITLE));
+            title = str(extras.getCharSequence(Notification.EXTRA_TITLE)).trim();
             if (title.isEmpty()) {
-                title = str(extras.getCharSequence(Notification.EXTRA_TITLE_BIG));
+                title = str(extras.getCharSequence(Notification.EXTRA_TITLE_BIG)).trim();
             }
             appendUnique(joined, extras.getCharSequence(Notification.EXTRA_TEXT));
             appendUnique(joined, extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
@@ -325,7 +354,145 @@ final class FluidInjector {
             appendUnique(joined, extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT));
         }
         appendUnique(joined, n.tickerText);
-        return new String[]{title, joined.toString()};
+
+        // 避免正文和标题完全重复（如 "正在骑行导航" / "百度地图 正在骑行导航"）
+        String body = joined.toString().trim();
+        if (!title.isEmpty() && body.equals(title)) {
+            body = "";
+        }
+        return new String[]{title, body};
+    }
+
+    /**
+     * 安全展开通知的 {@code bigContentView} / {@code contentView}，
+     * 递归收集所有可见 {@link TextView} 的非空文本。
+     */
+    private static List<String> extractRemoteViewsTexts(StatusBarNotification sbn) {
+        final List<String> out = new ArrayList<>();
+        try {
+            final Notification n = sbn.getNotification();
+            final RemoteViews rv = n.bigContentView != null ? n.bigContentView : n.contentView;
+            if (rv == null) {
+                return out;
+            }
+            final Context base = appContext();
+            if (base == null) {
+                return out;
+            }
+            final Context pkgCtx = base.createPackageContext(
+                    sbn.getPackageName(), Context.CONTEXT_IGNORE_SECURITY);
+            final View root = rv.apply(pkgCtx, new FrameLayout(pkgCtx));
+            collectTexts(root, out);
+        } catch (Throwable t) {
+            Log.d(TAG, "[BRIDGE] RemoteViews text extract skipped: " + t.getClass().getSimpleName());
+        }
+        return out;
+    }
+
+    private static void collectTexts(View v, List<String> out) {
+        if (v == null || v.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (v instanceof TextView) {
+            final CharSequence cs = ((TextView) v).getText();
+            final String s = cs == null ? "" : cs.toString().trim();
+            if (!s.isEmpty() && !out.contains(s)) {
+                out.add(s);
+            }
+            return;
+        }
+        if (v instanceof ViewGroup) {
+            final ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                collectTexts(vg.getChildAt(i), out);
+            }
+        }
+    }
+
+    /**
+     * 提取通知自带的大图 / RemoteViews 里的主图标（如百度地图/高德地图原生的转向箭头图）。
+     */
+    private static byte[] extractNotificationIconPng(StatusBarNotification sbn) {
+        try {
+            final Notification n = sbn.getNotification();
+            final Context base = appContext();
+            if (n == null || base == null) {
+                return null;
+            }
+            // 1) 优先从 RemoteViews 中提取第一个较大可见 ImageView 的位图（导航通知的原生转向箭头）
+            final RemoteViews rv = n.bigContentView != null ? n.bigContentView : n.contentView;
+            if (rv != null) {
+                try {
+                    final Context pkgCtx = base.createPackageContext(
+                            sbn.getPackageName(), Context.CONTEXT_IGNORE_SECURITY);
+                    final View root = rv.apply(pkgCtx, new FrameLayout(pkgCtx));
+                    final Bitmap rvBmp = findBestImageBitmap(root);
+                    if (rvBmp != null) {
+                        return bitmapToPng(rvBmp);
+                    }
+                } catch (Throwable ignored) {
+                    // 回退到 largeIcon
+                }
+            }
+            // 2) 回退到 Notification.getLargeIcon()
+            final Icon large = n.getLargeIcon();
+            if (large != null) {
+                final Drawable d = large.loadDrawable(base);
+                if (d != null) {
+                    return drawableToPng(d);
+                }
+            }
+        } catch (Throwable ignored) {
+            // 失败时交由模板路由器用自绘箭头或 App 图标兜底
+        }
+        return null;
+    }
+
+    private static Bitmap findBestImageBitmap(View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE) {
+            return null;
+        }
+        if (v instanceof ImageView) {
+            final Drawable d = ((ImageView) v).getDrawable();
+            if (d instanceof BitmapDrawable) {
+                final Bitmap b = ((BitmapDrawable) d).getBitmap();
+                if (b != null && !b.isRecycled() && b.getWidth() >= 32 && b.getHeight() >= 32) {
+                    return b;
+                }
+            }
+            return null;
+        }
+        if (v instanceof ViewGroup) {
+            final ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                final Bitmap b = findBestImageBitmap(vg.getChildAt(i));
+                if (b != null) {
+                    return b;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static byte[] bitmapToPng(Bitmap bmp) {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+        return out.toByteArray();
+    }
+
+    private static byte[] drawableToPng(Drawable d) {
+        final Bitmap bmp;
+        if (d instanceof BitmapDrawable) {
+            bmp = ((BitmapDrawable) d).getBitmap();
+        } else {
+            final int w = Math.max(1, d.getIntrinsicWidth());
+            final int h = Math.max(1, d.getIntrinsicHeight());
+            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            final Canvas canvas = new Canvas(bmp);
+            d.setBounds(0, 0, w, h);
+            d.draw(canvas);
+        }
+        return bitmapToPng(bmp);
     }
 
     static String describeRawExtras(StatusBarNotification sbn) {

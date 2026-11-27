@@ -85,6 +85,11 @@ final class FluidTemplateRouter {
      * 按包名 + 通知文案路由到最佳手表原生流体云模板。
      */
     static FluidTemplateSpec route(String pkg, String title, String body, byte[] appIcon) {
+        return route(pkg, title, body, appIcon, null);
+    }
+
+    static FluidTemplateSpec route(String pkg, String title, String body,
+                                   byte[] appIcon, byte[] notifIcon) {
         final String safeTitle = title == null ? "" : title.trim();
         final String safeBody = body == null ? "" : body.trim();
         final String all = safeTitle + " " + safeBody;
@@ -105,8 +110,9 @@ final class FluidTemplateRouter {
             return buildPublicTransit(pkg, safeTitle, safeBody, appIcon);
         }
 
-        // 4) 打车 / 骑行（2 段进度条）
-        if (isRideHailingApp(pkg) || looksLikeRideHailing(all)) {
+        // 4) 打车 / 骑行（2 段进度条；地图 App 自身的骑行导航走导航模板，不抢走）
+        if (isRideHailingApp(pkg) || (!isMapApp(pkg) && looksLikeRideHailing(all))
+                || (isMapApp(pkg) && PLATE_PATTERN.matcher(all).find())) {
             return buildRideHailing(pkg, safeTitle, safeBody, appIcon);
         }
 
@@ -117,7 +123,7 @@ final class FluidTemplateRouter {
 
         // 6) 地图导航（百度地图 / 高德地图）
         if (isMapApp(pkg)) {
-            return buildNavigation(pkg, safeTitle, safeBody, appIcon);
+            return buildNavigation(pkg, safeTitle, safeBody, appIcon, notifIcon);
         }
 
         // 7) 通用白名单卡片兜底
@@ -563,27 +569,39 @@ final class FluidTemplateRouter {
     // ------------------------------------------------------------------
 
     private static FluidTemplateSpec buildNavigation(String pkg, String title, String body,
-                                                     byte[] appIcon) {
+                                                     byte[] appIcon, byte[] notifIcon) {
         // 必须用 center:common（不能用 center:compat！compat 会被手表降级成单行文字卡）。
         // center:common 且无进度条时，手表 FluidDetailsView 会走 FluidExpandTemplate3（Lf2/d;->G），
         // 渲染为「左侧大图标 + 42sp 大号主标题 (B1) + 副标题 (C2/C1)」的原生导航卡片样式。
         final FluidTemplateSpec spec = new FluidTemplateSpec("navigation", "center:common");
         final String all = title + " " + body;
 
-        spec.addText("B1", title.isEmpty() ? "导航中" : title, 0xFFFFFFFF, 0);
-        if (!body.isEmpty()) {
-            spec.addText("C2", body, 0xCCFFFFFF, 0);
-            spec.addText("C1", body, 0xCCFFFFFF, 0);
+        // 清理冗余占位副文（如 title="正在骑行导航", body="百度地图 正在骑行导航"）
+        final String mainText = title.isEmpty() ? "导航中" : title;
+        String subText = body;
+        if (!subText.isEmpty() && subText.contains(mainText)) {
+            final String stripped = subText.replace(mainText, "")
+                    .replace("百度地图", "").replace("高德地图", "").trim();
+            if (!stripped.isEmpty()) {
+                subText = stripped;
+            }
+        }
+
+        spec.addText("B1", mainText, 0xFFFFFFFF, 0);
+        if (!subText.isEmpty()) {
+            spec.addText("C2", subText, 0xCCFFFFFF, 0);
+            spec.addText("C1", subText, 0xCCFFFFFF, 0);
         }
 
         final String dist = distanceText(title, body);
         final String turn = turnLabel(all);
-        spec.indicatorText = !dist.isEmpty() ? dist : turn;
+        spec.indicatorText = !dist.isEmpty() ? dist : (!turn.isEmpty() ? turn : shortSummary(mainText, 6));
         if (!spec.indicatorText.isEmpty()) {
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         }
 
-        final byte[] arrow = turnArrowPng(all);
+        // 优先用地图通知自带的原生转向箭头图（RemoteViews ImageView / largeIcon），取不到再自绘箭头
+        final byte[] arrow = notifIcon != null ? notifIcon : turnArrowPng(all);
         final byte[] shared = arrow != null ? arrow : appIcon;
         if (shared != null) {
             spec.addImage("D1", shared, false);
@@ -591,9 +609,9 @@ final class FluidTemplateRouter {
         }
 
         spec.setGradient(0xFF0A2A36, 0xFF051318);
-        spec.legacyB1 = title;
-        spec.legacyC1 = body.isEmpty() ? title : body;
-        spec.defaultC = title;
+        spec.legacyB1 = mainText;
+        spec.legacyC1 = subText.isEmpty() ? mainText : subText;
+        spec.defaultC = mainText;
         spec.stateFingerprint = turnAngle(all);
         return spec;
     }

@@ -232,7 +232,7 @@ final class NotificationBridge {
         //   1) 卡片首次出现 → 震；
         //   2) 关键节点变化（导航转向 / 外卖阶段推进 / 司机到达 / 取餐码变化 / 即将到站 / 检票口变化）→ 震；
         //   其余仅距离/剩余时间跳变的刷新一律静默更新。
-        final FluidTemplateSpec spec = FluidInjector.buildSpec(pkg, title, body);
+        final FluidTemplateSpec spec = FluidInjector.buildSpec(pkg, title, body, sbn);
         final String key = keyOf(sbn);
         final boolean first = !isInjected(sbn);
         final int maneuver = spec.stateFingerprint;
