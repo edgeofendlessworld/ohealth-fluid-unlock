@@ -130,7 +130,9 @@ final class FluidTemplateRouter {
 
     private static FluidTemplateSpec buildAccessCode(String pkg, String title, String body,
                                                      String code, byte[] appIcon) {
-        final FluidTemplateSpec spec = new FluidTemplateSpec("access-code", "access-code");
+        // 必须带 "center:" 前缀：jg0.f 只放行包含 "center:" 或 "custom:" 的 KEY_TYPES，
+        // 否则会重置为 "center:common"；手表侧检查 contains("access-code")。
+        final FluidTemplateSpec spec = new FluidTemplateSpec("access-code", "center:access-code");
         final String displayCode = code.isEmpty() ? firstShortToken(title, body) : code;
         final String cardTitle = title.isEmpty() ? "取码提醒" : title;
         final String detail = body.isEmpty() ? cardTitle : body;
@@ -403,37 +405,30 @@ final class FluidTemplateRouter {
         }
 
         // 品牌主题色（进度条 + 背景渐变）
-        final String foreHex;
         final int accentColor;
         final int gradStart;
         final int gradEnd;
         if ("com.sankuai.meituan".equals(pkg) || "com.sankuai.meituan.takeoutnew".equals(pkg)) {
-            foreHex = "#FFD100";
             accentColor = 0xFFFFD100;
             gradStart = 0xFF3D3206;
             gradEnd = 0xFF171304;
         } else if ("me.ele".equals(pkg)) {
-            foreHex = "#009DFF";
             accentColor = 0xFF009DFF;
             gradStart = 0xFF072D4A;
             gradEnd = 0xFF041320;
         } else if ("com.jingdong.app.mall".equals(pkg)) {
-            foreHex = "#FF3B30";
             accentColor = 0xFFFF3B30;
             gradStart = 0xFF421010;
             gradEnd = 0xFF1A0606;
         } else if ("com.taobao.taobao".equals(pkg)) {
-            foreHex = "#FF6A00";
             accentColor = 0xFFFF6A00;
             gradStart = 0xFF451E05;
             gradEnd = 0xFF1A0B03;
         } else if ("com.pupumall.customer".equals(pkg)) {
-            foreHex = "#00C853";
             accentColor = 0xFF00C853;
             gradStart = 0xFF07381C;
             gradEnd = 0xFF04170C;
         } else {
-            foreHex = "#FFDF4D";
             accentColor = 0xFFFFDF4D;
             gradStart = 0xFF332B08;
             gradEnd = 0xFF141104;
@@ -447,20 +442,15 @@ final class FluidTemplateRouter {
         final String mainText = title.isEmpty() ? stageTag : title;
         final String subText = body.isEmpty() ? mainText : body;
 
-        // 主标题带阶段高亮标签
-        final int pillTextColor = accentColor == 0xFFFFD100 || accentColor == 0xFFFFDF4D
-                ? 0xFF1A1A1A : 0xFFFFFFFF;
-        spec.addSpanText("B1", mainText, Arrays.asList(
-                new FluidTemplateSpec.SpanItem(" " + stageTag + " ", pillTextColor, accentColor),
-                new FluidTemplateSpec.SpanItem(" " + mainText, 0xFFFFFFFF, 0)
-        ));
+        // 进度条卡片 B1 保持干净标题（阶段由下方 3 段进度条与节点文案展示，避免胶囊挤占标题宽度）
+        spec.addText("B1", mainText, 0xFFFFFFFF, 0);
         spec.addText("C1", subText, 0xCCFFFFFF, 0);
         spec.addText("C2", subText, 0xCCFFFFFF, 0);
 
-        // 3 段进度条 + D12 进度节点图标
+        // 3 段进度条 + D12 进度节点图标（BG_COLOR / F_COLOR 传 ARGB int，由 FluidInjector 转为十进制字符串）
         final byte[] d12 = drawProgressDotPng(accentColor, isExpress ? "箱" : "骑");
         spec.process = new FluidTemplateSpec.ProcessSpec(
-                3, step, percent, "#33FFFFFF", foreHex, d12, nodes);
+                3, step, percent, 0x33FFFFFF, accentColor, d12, nodes);
 
         spec.indicatorText = !etaMin.isEmpty() ? (etaMin + "分")
                 : (!dist.isEmpty() ? dist : stageTag);
@@ -516,7 +506,6 @@ final class FluidTemplateRouter {
             stageTag = isBike ? "骑行" : "接驾中";
         }
 
-        final String foreHex = isBike ? "#00A6FF" : "#FF7A00";
         final int accentColor = isBike ? 0xFF00A6FF : 0xFFFF7A00;
         final int gradStart = isBike ? 0xFF072D4A : 0xFF452306;
         final int gradEnd = isBike ? 0xFF041320 : 0xFF1A0E04;
@@ -539,17 +528,14 @@ final class FluidTemplateRouter {
                     new FluidTemplateSpec.SpanItem(" " + stageTag, 0xFFFFFFFF, 0)
             ));
         } else {
-            spec.addSpanText("B1", mainText, Arrays.asList(
-                    new FluidTemplateSpec.SpanItem(" " + stageTag + " ", 0xFFFFFFFF, accentColor),
-                    new FluidTemplateSpec.SpanItem(" " + mainText, 0xFFFFFFFF, 0)
-            ));
+            spec.addText("B1", mainText, 0xFFFFFFFF, 0);
         }
         spec.addText("C1", subText, 0xCCFFFFFF, 0);
         spec.addText("C2", subText, 0xCCFFFFFF, 0);
 
         final byte[] d12 = drawProgressDotPng(accentColor, isBike ? "车" : "驾");
         spec.process = new FluidTemplateSpec.ProcessSpec(
-                2, step, percent, "#33FFFFFF", foreHex, d12, null);
+                2, step, percent, 0x33FFFFFF, accentColor, d12, null);
 
         spec.indicatorText = !etaMin.isEmpty() ? (etaMin + "分")
                 : (!dist.isEmpty() ? dist : (!plate.isEmpty() ? shortSummary(plate, 7) : stageTag));

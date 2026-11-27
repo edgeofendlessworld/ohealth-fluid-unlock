@@ -127,24 +127,28 @@ final class FluidTemplateSpec {
      * 对应 {@code ConverterWorker} 读取的通用进度条键：
      * {@code ALL_STEPS}, {@code CURRENT_STEP}, {@code PERCENT},
      * {@code BG_COLOR}, {@code F_COLOR}, {@code KEY_D12_IMAGE}, {@code KEY_D13_NODES}。
+     *
+     * <p>注意：{@code ConverterWorker (jg0.f)} 对 {@code BG_COLOR} 与 {@code F_COLOR}
+     * 调用的是 {@code Integer.parseInt(String)}（十进制有符号 ARGB 整数字符串），
+     * 而不是 {@code Color.parseColor("#...")}！
      */
     static final class ProcessSpec {
         final int allSteps;       // 2（打车/骑行）或 3（外卖/快递）
         final int currentStep;    // 1..allSteps
         final int percent;        // 0..100
-        final String bgColorHex;  // 例如 "#33FFFFFF"
-        final String foreColorHex;// 例如 "#FFD100"
+        final int bgColorInt;     // 例如 0x33FFFFFF
+        final int foreColorInt;   // 例如 0xFFFFD100
         final byte[] d12Bytes;    // 进度条小图标（同时写入 fluid_images 的 D12 层）
         final String[] d13Nodes;  // 3 段进度节点文案，如 ["接单", "取货", "送达"]
 
         ProcessSpec(int allSteps, int currentStep, int percent,
-                    String bgColorHex, String foreColorHex,
+                    int bgColorInt, int foreColorInt,
                     byte[] d12Bytes, String[] d13Nodes) {
             this.allSteps = allSteps;
             this.currentStep = currentStep;
             this.percent = percent;
-            this.bgColorHex = bgColorHex;
-            this.foreColorHex = foreColorHex;
+            this.bgColorInt = bgColorInt;
+            this.foreColorInt = foreColorInt;
             this.d12Bytes = d12Bytes;
             this.d13Nodes = d13Nodes;
         }

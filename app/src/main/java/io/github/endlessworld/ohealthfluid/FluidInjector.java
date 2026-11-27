@@ -152,18 +152,15 @@ final class FluidInjector {
         }
 
         // 5) 2/3 段通用进度条（外卖 / 快递 / 打车 / 骑行）
-        //    注意：ConverterWorker (jg0.f) 严格按 String 读取 ALL_STEPS/CURRENT_STEP/PERCENT/BG_COLOR/F_COLOR
+        //    注意：ConverterWorker (jg0.f) 对 BG_COLOR / F_COLOR 调用 Integer.parseInt(String)，
+        //    必须写十进制 ARGB 整数字符串（如 "-12032"），写 "#RRGGBB" 会抛 NumberFormatException 导致进度条丢失！
         if (spec.process != null) {
             final FluidTemplateSpec.ProcessSpec p = spec.process;
             fluidData.putString("ALL_STEPS", String.valueOf(p.allSteps));
             fluidData.putString("CURRENT_STEP", String.valueOf(p.currentStep));
             fluidData.putString("PERCENT", String.valueOf(p.percent));
-            if (p.bgColorHex != null) {
-                fluidData.putString("BG_COLOR", p.bgColorHex);
-            }
-            if (p.foreColorHex != null) {
-                fluidData.putString("F_COLOR", p.foreColorHex);
-            }
+            fluidData.putString("BG_COLOR", String.valueOf(p.bgColorInt));
+            fluidData.putString("F_COLOR", String.valueOf(p.foreColorInt));
             if (p.d13Nodes != null && p.d13Nodes.length > 0) {
                 fluidData.putStringArray("KEY_D13_NODES", p.d13Nodes);
             }
