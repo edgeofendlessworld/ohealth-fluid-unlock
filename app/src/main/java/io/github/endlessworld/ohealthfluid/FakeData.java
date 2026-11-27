@@ -149,17 +149,7 @@ final class FakeData {
      */
     private static List<App> resolveApps(ClassLoader cl) {
         try {
-            final Class<?> cc = Class.forName(FLUID_CONFIG_CENTER, false, cl);
-
-            final Field instance = cc.getField("INSTANCE");
-            final Object self = instance.get(null);
-            if (self == null) {
-                throw new IllegalStateException("FluidConfigCenter.INSTANCE is null");
-            }
-
-            final Method defaultApps = cc.getDeclaredMethod("defaultApps");
-            defaultApps.setAccessible(true);
-            final Object raw = defaultApps.invoke(self);
+            final Object raw = OHealthCompat.getDefaultApps(cl);
             if (!(raw instanceof List)) {
                 throw new IllegalStateException("defaultApps() did not return a List");
             }

@@ -118,31 +118,23 @@ FluidConfigCenter.getSupportApp(dataSourcePkgName);   // null 就 return false
 
 `Bundle` 参数会被完整展开打印（字节数组只显示长度）。
 
-### 卡片注入（`[INJECT]` / `[BRIDGE]` 日志）
+### 卡片注入与多场景模板引擎（`[INJECT]` / `[BRIDGE]` 日志）
 
-原生链路对第三方 App 的通知**不产卡**（关掉伪造做过对照实验：`sendCardData` /
-`cloudPush` 一次都没命中），所以卡片内容由本模块自己组装，走
-`ExternalFluidCloudInjector.doInject(Bundle)` 这条官方外部注入通道。
+原生链路对第三方 App 的通知**不产卡**（做过对照实验：`sendCardData` / `cloudPush` 一次都没命中），所以卡片内容由本模块经 `ExternalFluidCloudInjector`（6.11.10+ 为 `...impl.fluid.external.a`）组装下发。
 
-载荷按反编译出来的原生契约拼：
+基于对 **OPPO 健康 6.11.10** 与手表端 **桌面（`com.heytap.wearable.launcher`）** 的反编译，`FluidTemplateRouter` 会按应用与通知内容自动路由到手表原生流体云模板（不再全部退化成 `center:compat`）：
 
-| 键 | 说明 |
-|---|---|
-| `fluid_texts` | `level` + `text` + `color` + `bg_color` 列表。`B1` = 标题，`C1` = 正文，`B` = 桌面指示窗的距离文案 |
-| `fluid_images` | `level` + `bytes` 列表。`D1` = 卡片大图（数据源 App 图标），`A1` = 指示窗方位箭头（按通知里的方向词现画） |
-| `KEY_TYPES` | 模板名，固定 `center:compat`（镜像通知模板） |
-| `DEFAULT_C` | 必须写在 `fluid_data` **内部**，是旧协议 `oldPb` 的兜底正文 |
-| `B1` / `C1` / `B` | 旧协议扁平键，同时写一份，兼容走 `oldPb` 的世代 |
-| `ohealth_notify_level` | 自用标记，`normalizeFluidBundle` 无条件把 `KEY_NOTIFY_LEVEL` 写成 1，只能回包 hook 再盖回真实档位 |
+| 场景 | 适用应用 / 触发特征 | 手表原生 `KEY_TYPES` | 核心槽位与特性 |
+|---|---|---|---|
+| **外卖 / 快递（3 段进度）** | 美团、美团外卖、饿了么、朴朴超市、京东、淘宝、快递 | `center:common` + `ProcessInfo(allSteps=3)` | `ALL_STEPS=3`、`CURRENT_STEP`、`PERCENT`、`KEY_D13_NODES`（`接单/取货/送达` 或 `揽收/运输/派送`）、`D12` 进度图标、品牌主题色 `F_COLOR` 与 `F1` 背景渐变、`B1` 阶段高亮 `TextSpan` |
+| **打车 / 骑行（2 段进度）** | 滴滴出行、哈啰、含车牌/网约车文案 | `center:common` + `ProcessInfo(allSteps=2)` | `ALL_STEPS=2`、`CURRENT_STEP`、`PERCENT`、`D12` 进度图标、自动识别车牌号并以绿牌/蓝牌 `TextSpan` 胶囊高亮、桌面指示窗 `B` 显示剩余时间/距离 |
+| **公交 / 地铁出行与到站** | 百度地图、高德地图、支付宝（含线路/站数/到站文案） | `center:public-transit-arrive` / `center:realtime_vehicle_arrival` / `center:public-transit1` | 到站提醒、实时车辆到站（`C4`/`C5`/`G5`）、乘车中多站 `key_process_transit_*` 站点进度条 |
+| **取餐码 / 取件码** | 取单码提醒、或任意白名单通知含取餐码/取件码/核销码 | `access-code` | `B4` 大号取码、`B1`/`C1`/`C2` 门店与详情、桌面指示窗 `B` 直接显示取码 |
+| **航班 / 高铁 / 12306** | 航旅纵横、国铁吉讯、12306、含车次/航班号通知 | `custom:travel` | `departureStation` / `arrivalStation` / `departureTime` / `arrivalTime` / `number` / `subTitle1`（检票口/登机口）/ `subTitle2`（座位/航站楼） |
+| **地图导航** | 百度地图、高德地图 | `center:compat` | `A1` + `D1` 方向箭头 PNG、`B` 距离指示窗、转向变化触发震动 |
 
-两个行为细节：
-
-- **桌面指示窗**（表盘上的距离/方位窗，`extractIndicatorValue` 只认
-  `A1` / `A` / `A0` 图与 `B` / `B0` 文本）：只有这五个槽位的内容变化，
-  卡片原型上的 `updateIndicator` 才会置 2 从而刷新指示窗。没有 `B` 层文本时
-  指示窗永远不更新，所以这里把「距离」写进 `B`，把「方向箭头」写进 `A1`。
-- **震动**：`KEY_NOTIFY_LEVEL` = 1 会让手表震一下。只在「卡片首次出现」与
-  「转向动作变化」（由方向词算出的指纹变化）时用 1，其余刷新一律 0。
+- **双版本兼容（`OHealthCompat`）**：同时兼容 **OPPO 健康 6.9.40**（未混淆）与 **6.11.10+**（R8 混淆后的 `jg0.f`、`impl.fluid.external.a`、`impl.fluid.j`、`t0`、`zs.h1` 等）。
+- **关键节点震动**：`KEY_NOTIFY_LEVEL` = 1 只在卡片首次出现或关键状态变化（导航转向 / 外卖阶段推进 / 司机到达 / 取码变化 / 即将到站 / 检票口变化）时触发，其余静默更新。
 
 ---
 

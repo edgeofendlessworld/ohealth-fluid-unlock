@@ -75,8 +75,11 @@ final class FluidGate {
             final Class<?> handle = Class.forName("androidx.lifecycle.SavedStateHandle", false, cl);
             final Class<?> cont = Class.forName("kotlin.coroutines.Continuation", false, cl);
 
-            final Method loadData = vm.getDeclaredMethod("loadData", handle, cont);
-            loadData.setAccessible(true);
+            final Method loadData = OHealthCompat.findFirstMethod(
+                    vm, new String[]{"loadData", "s"}, handle, cont);
+            if (loadData == null) {
+                throw new NoSuchMethodException("FluidViewModel#loadData/s");
+            }
 
             xp.hook(loadData).intercept(chain -> {
                 final Object uiData = FluidUiFactory.build(cl);

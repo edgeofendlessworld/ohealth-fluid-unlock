@@ -125,11 +125,16 @@ public final class FluidUnlockModule extends XposedModule {
         hookBool(cl, "com.oplus.pantanal.seedling.util.SeedlingTool",
                 "isSupportFluidCloud", "android.content.Context");
 
-        // 4) 能力判定：接口默认方法（主路径）
+        // 4) 能力判定：接口默认方法（6.9.40 未混淆路径）
         final String base = "com.heytap.health.watch.notification.NotificationBaseAbility$Info";
         hookBool(cl, base, "isSupportFluid");
         hookBool(cl, base, "isSupportSecondFluid");
         hookInt(cl, base, "isDeviceSupportFluid", 1);
+
+        // 4b) 能力判定：6.11.10+ R8 混淆路径（zs.h1#n3 = isSupportFluid, t0#H1 = isSupportSecondFluid, t0#q = isDeviceSupportFluid）
+        hookBool(cl, "zs.h1", "n3");
+        hookBool(cl, "com.heytap.health.watch.notification.t0", "H1");
+        hookInt(cl, "com.heytap.health.watch.notification.t0", "q", 1);
 
         // 5) 具体实现类：按方法名容错查找，缺失即跳过。
         //    不同机型/版本覆写情况不同，这里不做精确签名匹配。
@@ -225,6 +230,7 @@ public final class FluidUnlockModule extends XposedModule {
      * 原生卡片的档位一概不碰。
      */
     private void hookNotifyLevel(ClassLoader cl) {
+        // 路径 1（6.9.40）：ExternalFluidCloudInjector.normalizeFluidBundle 返回后写回
         final String cls = "com.heytap.health.watch.notification.impl.fluid.external"
                 + ".ExternalFluidCloudInjector";
         try {
@@ -234,19 +240,44 @@ public final class FluidUnlockModule extends XposedModule {
             hook(m).intercept(chain -> {
                 final Object result = chain.proceed();
                 if (result instanceof Bundle) {
-                    final Bundle b = (Bundle) result;
-                    if (b.containsKey(FluidInjector.NOTIFY_LEVEL_KEY)) {
-                        final int level = b.getInt(FluidInjector.NOTIFY_LEVEL_KEY, 1);
-                        b.putInt("KEY_NOTIFY_LEVEL", level);
-                        logOnce("normalizeFluidBundle", "[GATE] KEY_NOTIFY_LEVEL -> " + level
-                                + " (injector would force 1)");
-                    }
+                    applyDesiredNotifyLevel((Bundle) result);
                 }
                 return result;
             });
             log(Log.INFO, TAG, "hooked level : " + cls + "#normalizeFluidBundle");
         } catch (Throwable t) {
             logSoft("hookNotifyLevel", cls + "#normalizeFluidBundle", t);
+        }
+
+        // 路径 2（6.11.10+）：normalizeFluidBundle 已内联进 external.a.a，
+        // 直接在 ConverterWorker (jg0.f#f) 读取 KEY_NOTIFY_LEVEL 之前改写 Bundle。
+        try {
+            final Class<?> conv = Class.forName("jg0.f", false, cl);
+            for (Method m : conv.getDeclaredMethods()) {
+                if ("f".equals(m.getName()) && m.getParameterCount() == 3) {
+                    m.setAccessible(true);
+                    hook(m).intercept(chain -> {
+                        final Object arg1 = chain.getArg(1);
+                        if (arg1 instanceof Bundle) {
+                            applyDesiredNotifyLevel((Bundle) arg1);
+                        }
+                        return chain.proceed();
+                    });
+                    log(Log.INFO, TAG, "hooked level : jg0.f#f (6.11.10+)");
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            logSoft("hookNotifyLevel", "jg0.f#f", t);
+        }
+    }
+
+    private void applyDesiredNotifyLevel(Bundle b) {
+        if (b.containsKey(FluidInjector.NOTIFY_LEVEL_KEY)) {
+            final int level = b.getInt(FluidInjector.NOTIFY_LEVEL_KEY, 1);
+            b.putInt("KEY_NOTIFY_LEVEL", level);
+            logOnce("normalizeFluidBundle", "[GATE] KEY_NOTIFY_LEVEL -> " + level
+                    + " (injector would force 1)");
         }
     }
 
@@ -305,11 +336,20 @@ public final class FluidUnlockModule extends XposedModule {
         observe(cl, "com.heytap.health.watch.notification.impl.fluid.FluidConfigCenter",
                 "getSupportApp", "java.lang.String");
 
-        // D. 外部注入通道：观察是否有人在用广播喂数据
+        // D. 外部注入通道：观察是否有人在用广播喂数据（兼容 6.9.40 与 6.11.10）
         final String injector =
                 "com.heytap.health.watch.notification.impl.fluid.external.ExternalFluidCloudInjector";
         observe(cl, injector, "doInject", "android.os.Bundle");
         observe(cl, injector, "doRemove", "android.os.Bundle");
+        final String injector611 =
+                "com.heytap.health.watch.notification.impl.fluid.external.a";
+        observe(cl, injector611, "a", "android.os.Bundle");
+        observe(cl, injector611, "b", "android.os.Bundle");
+        observe(cl, "com.heytap.health.watch.notification.impl.fluid.j", "f", "java.lang.String");
+        observe(cl, "jg0.f", "f",
+                "com.heytap.health.watch.notification.HealthNotificationBean",
+                "android.os.Bundle",
+                "com.heytap.health.watch.notification.ParsedNotificationProto$Builder");
 
         // E. doInject 内部的四个判定/转换点 —— 判断注入是「被设备能力拦下」
         //    还是「转换后字段为空」，这两者修法完全不同。

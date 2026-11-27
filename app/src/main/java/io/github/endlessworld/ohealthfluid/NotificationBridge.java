@@ -228,13 +228,14 @@ final class NotificationBridge {
         // 方向词/距离到底藏在哪个 extras 键里，靠这行日志判断（12 条上限，已截断）
         Log.i(TAG, "[BRIDGE] raw: " + FluidInjector.describeRawExtras(sbn));
 
-        // 震动策略：只在「关键节点」震一下，而不是每次刷新都震。
-        //   1) 通知第一次出现（导航刚起步）→ 震；
-        //   2) 方向指令变了（进入下一个转向节点）→ 震；
-        //   其余仅距离/时间在变的刷新一律用「正常」档静默更新。
+        // 路由到对应的手表原生流体云模板，并取该场景的关键节点指纹用于震动判定：
+        //   1) 卡片首次出现 → 震；
+        //   2) 关键节点变化（导航转向 / 外卖阶段推进 / 司机到达 / 取餐码变化 / 即将到站 / 检票口变化）→ 震；
+        //   其余仅距离/剩余时间跳变的刷新一律静默更新。
+        final FluidTemplateSpec spec = FluidInjector.buildSpec(pkg, title, body);
         final String key = keyOf(sbn);
         final boolean first = !isInjected(sbn);
-        final int maneuver = FluidInjector.maneuverKey(title, body);
+        final int maneuver = spec.stateFingerprint;
         boolean turnNode = false;
         synchronized (MANEUVER) {
             final Integer prev = MANEUVER.put(key, maneuver);
@@ -243,12 +244,13 @@ final class NotificationBridge {
         final int notifyLevel = (first || turnNode) ? 1 : 0;
 
         // 卡片 id 沿用源通知 id：更新才是替换同一张卡，撤销也才找得到它
-        if (FluidInjector.inject(cl, pkg, title, body, 0, sbn.getId(), notifyLevel)) {
+        if (FluidInjector.inject(cl, pkg, title, body, spec, sbn.getId(), notifyLevel)) {
             synchronized (INJECTED) {
                 INJECTED.add(key);
             }
-            Log.i(TAG, "[BRIDGE] vibrate=" + (notifyLevel == 1)
-                    + " (first=" + first + ", turnNode=" + turnNode + ", maneuver=" + maneuver + ")");
+            Log.i(TAG, "[BRIDGE] scene=" + spec.sceneName + ", type=" + spec.keyTypes
+                    + ", vibrate=" + (notifyLevel == 1)
+                    + " (first=" + first + ", stateChanged=" + turnNode + ", fp=" + maneuver + ")");
         }
     }
 

@@ -196,11 +196,7 @@ final class FluidUiFactory {
     @SuppressWarnings("unchecked")
     private static Map<Object, Object> resolveSupportApps(ClassLoader cl) {
         try {
-            final Class<?> cc = Class.forName(FLUID_CONFIG_CENTER, false, cl);
-            final Object self = cc.getField("INSTANCE").get(null);
-            final Method m = cc.getDeclaredMethod("getSUPPORT_APPS");
-            m.setAccessible(true);
-            final Object map = m.invoke(self);
+            final Object map = OHealthCompat.getSupportAppsMap(cl);
             if (map instanceof Map) {
                 return (Map<Object, Object>) map;
             }
