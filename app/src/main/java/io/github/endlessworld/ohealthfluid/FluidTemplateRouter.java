@@ -214,7 +214,6 @@ final class FluidTemplateRouter {
         spec.addText("title", displayTitle);
         if (!number.isEmpty()) {
             spec.addText("number", number, 0xFF66C7FF, 0);
-            spec.addText("compatLeftText", number, 0xFFFFFFFF, 0);
         }
         if (!date.isEmpty()) {
             spec.addText("date", date, 0xCCFFFFFF, 0);
@@ -237,9 +236,18 @@ final class FluidTemplateRouter {
         if (!sub2.isEmpty() && !sub2.equals(sub1)) {
             spec.addText("subTitle2", sub2, 0xCCFFFFFF, 0);
         }
-        final String rightCompat = !gate.isEmpty() ? gate : (!depTime.isEmpty() ? depTime : "");
-        if (!rightCompat.isEmpty()) {
-            spec.addText("compatRightText", rightCompat, 0xFFFFD166, 0);
+
+        // 12306 / 航旅桌面详细弧形视窗：左侧显示检票口/登机口，右侧显示座位/航站楼（缺失时依次回退车次/出发时间）；
+        // 不写 compatLeftIcon 与 A（suppressArcIcon=true），简略视窗通过 A1 保留应用 logo。
+        final String leftArc = !gate.isEmpty() ? shortSummary(gate, 10)
+                : (!number.isEmpty() ? number : shortSummary(displayTitle, 8));
+        final String rightArc = !seat.isEmpty() ? shortSummary(seat, 10)
+                : (!depTime.isEmpty() ? depTime : "");
+        if (!leftArc.isEmpty()) {
+            spec.addText("compatLeftText", leftArc, 0xFFFFFFFF, 0);
+        }
+        if (!rightArc.isEmpty() && !rightArc.equals(leftArc)) {
+            spec.addText("compatRightText", rightArc, 0xFFFFD166, 0);
         }
 
         // 同时补 B1/C1/C2 兜底，兼容回落到 center:common 的固件
@@ -252,14 +260,11 @@ final class FluidTemplateRouter {
             spec.addText("C2", sub2, 0xCCFFFFFF, 0);
         }
 
-        // 详细弧形视窗不放应用 logo（不写 compatLeftIcon 与 A），只放车次/航班号 + 时间/检票口；
-        // 收起后的简略视窗通过 A1 保留 12306/航旅应用 logo。
         spec.suppressArcIcon = true;
-        spec.indicatorText = !number.isEmpty() ? number
-                : (!gate.isEmpty() ? shortSummary(gate, 8) : shortSummary(headline, 8));
-        spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
-        if (!rightCompat.isEmpty() && !rightCompat.equals(spec.indicatorText)) {
-            spec.addText("B0", shortSummary(rightCompat, 8), 0xFF66C7FF, 0);
+        spec.indicatorText = leftArc;
+        spec.addText("B", leftArc, 0xFFFFFFFF, 0);
+        if (!rightArc.isEmpty() && !rightArc.equals(leftArc)) {
+            spec.addText("B0", rightArc, 0xFFFFD166, 0);
         }
 
         final byte[] icon = appIcon != null ? appIcon : drawBadgePng("行", 0xFF0088FF, 120);
