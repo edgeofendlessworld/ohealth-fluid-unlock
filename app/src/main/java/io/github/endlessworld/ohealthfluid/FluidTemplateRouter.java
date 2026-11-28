@@ -130,8 +130,12 @@ final class FluidTemplateRouter {
             return buildDeliveryOrExpress(pkg, safeTitle, safeBody, appIcon, focus);
         }
 
-        // 6) 地图导航（百度地图 / 高德地图）
+        // 6) 地图导航（百度地图 / 高德地图）：只响应导航/GPS信号/开始导航相关通知，
+        //    其余广告、营销、打卡、限行、更新推送等一律忽略（返回 null）。
         if (isMapApp(pkg)) {
+            if (!isNavigationRelevant(all, focus)) {
+                return null;
+            }
             return buildNavigation(pkg, safeTitle, safeBody, appIcon, notifIcon, focus);
         }
 
@@ -248,6 +252,9 @@ final class FluidTemplateRouter {
             spec.addText("C2", sub2, 0xCCFFFFFF, 0);
         }
 
+        // 详细弧形视窗不放应用 logo（不写 compatLeftIcon 与 A），只放车次/航班号 + 时间/检票口；
+        // 收起后的简略视窗通过 A1 保留 12306/航旅应用 logo。
+        spec.suppressArcIcon = true;
         spec.indicatorText = !number.isEmpty() ? number
                 : (!gate.isEmpty() ? shortSummary(gate, 8) : shortSummary(headline, 8));
         spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
@@ -257,10 +264,8 @@ final class FluidTemplateRouter {
 
         final byte[] icon = appIcon != null ? appIcon : drawBadgePng("行", 0xFF0088FF, 120);
         spec.addImage("icon", icon, false);
-        spec.addImage("compatLeftIcon", icon, false);
         spec.addImage("D1", icon, false);
         spec.addImage("A1", icon, false);
-        spec.addImage("A", icon, false);
 
         spec.setGradient(0xFF0A2F52, 0xFF061524);
         spec.legacyB1 = headline;
@@ -668,12 +673,22 @@ final class FluidTemplateRouter {
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         }
 
-        // 优先用 HyperOS 焦点通知 / RemoteViews 自带的原生转向箭头图，取不到再自绘箭头
-        final byte[] arrow = notifIcon != null ? notifIcon : turnArrowPng(all);
-        final byte[] shared = arrow != null ? arrow : appIcon;
-        if (shared != null) {
-            spec.addImage("D1", shared, false);
-            spec.addImage("A1", shared, false);
+        // 详细弧形视窗绝不放地图应用 logo：
+        // - 有真实转向箭头（或距离/方向词）时，详细视窗 A 放转向箭头（如 [↑ 68米]）；
+        // - 像「卫星信号弱 / 导航开始」这类无转向指示的状态，详细视窗只显示文字（suppressArcIcon=true）；
+        // - 收起后的简略视窗 A1 始终保留地图应用 logo（缺省时回退箭头）。
+        spec.suppressArcIcon = true;
+        final boolean hasNavArrow = notifIcon != null || !dist.isEmpty() || !turn.isEmpty();
+        final byte[] arrow = notifIcon != null ? notifIcon : (hasNavArrow ? turnArrowPng(all) : null);
+        if (arrow != null) {
+            spec.addImage("D1", arrow, false);
+            spec.addImage("A", arrow, false);
+        } else if (appIcon != null) {
+            spec.addImage("D1", appIcon, false);
+        }
+        final byte[] collapsedIcon = appIcon != null ? appIcon : arrow;
+        if (collapsedIcon != null) {
+            spec.addImage("A1", collapsedIcon, false);
         }
 
         // 仅在 HyperOS 焦点通知确实提供实时进度时启用 2 段进度条（避免无数据时进度条不动）
@@ -750,6 +765,32 @@ final class FluidTemplateRouter {
 
     private static boolean isMapApp(String pkg) {
         return "com.baidu.BaiduMap".equals(pkg) || "com.autonavi.minimap".equals(pkg);
+    }
+
+    /**
+     * 地图软件（百度地图 / 高德地图）严格过滤：只响应导航、卫星/GPS信号、开始导航等实时行程通知，
+     * 过滤掉广告、营销活动、签到红包、限行提醒、版本更新等无关推送。
+     */
+    private static boolean isNavigationRelevant(String text, HyperOsFocusParser.FocusData focus) {
+        if (focus != null) {
+            return true;
+        }
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        final String[] navKeywords = {
+                "导航", "卫星", "GPS", "gps", "信号弱", "信号已恢复", "定位中",
+                "偏航", "重新规划", "目的地", "即将到达", "已到达", "终点",
+                "前方", "米后", "公里后", "环岛", "高架", "隧道", "出口",
+                "左转", "右转", "掉头", "调头", "直行", "靠左", "靠右",
+                "左前", "右前", "左后", "右后", "剩余", "全程",
+        };
+        for (String kw : navKeywords) {
+            if (text.contains(kw)) {
+                return true;
+            }
+        }
+        return !turnLabel(text).isEmpty() && distanceMeters(text, "") >= 0;
     }
 
     private static boolean isTravelApp(String pkg) {

@@ -262,6 +262,11 @@ final class NotificationBridge {
         //     仅在同一路段内距离跨入更近档位（0→1 / 1→2 / 2→3）时震动；
         //   - 其他场景：首次出现或状态指纹变化（外卖阶段推进 / 司机到达 / 取码变化 / 到站 / 检票口变化）时震动。
         final FluidTemplateSpec spec = FluidInjector.buildSpec(targetPkg, title, body, sbn);
+        if (spec == null) {
+            Log.d(TAG, "[BRIDGE] ignored non-template notification: pkg=" + targetPkg
+                    + ", title=" + title);
+            return;
+        }
         final String key = keyOf(sbn);
         final boolean first = !isInjected(sbn);
         final boolean shouldVibrate;

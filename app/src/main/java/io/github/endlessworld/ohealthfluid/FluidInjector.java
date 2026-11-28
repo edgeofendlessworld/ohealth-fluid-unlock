@@ -161,7 +161,7 @@ final class FluidInjector {
                 a1Bytes = img.bytes;
             }
         }
-        if (!hasLevelA && a1Bytes != null && !spec.indicatorText.isEmpty()) {
+        if (!spec.suppressArcIcon && !hasLevelA && a1Bytes != null && !spec.indicatorText.isEmpty()) {
             imageItems.add(imageItem("A", a1Bytes, false, null));
         }
         if (spec.process != null && spec.process.d12Bytes != null && spec.process.d12Bytes.length > 0) {

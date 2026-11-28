@@ -35,6 +35,12 @@ final class FluidTemplateSpec {
     /** 桌面流体指示窗文本（同步写入 {@code B} 槽位与旧协议扁平键）。 */
     String indicatorText = "";
 
+    /**
+     * 为 true 时禁止 {@link FluidInjector} 把 {@code A1}（应用 logo）自动补进 {@code A} 槽位，
+     * 使顶部详细弧形视窗不显示应用 logo，仅在收起后的简略视窗里显示 {@code A1} 应用 logo。
+     */
+    boolean suppressArcIcon;
+
     /** 旧协议扁平键兜底（兼容走 oldPb 的手表世代）。 */
     String legacyB1 = "";
     String legacyC1 = "";
