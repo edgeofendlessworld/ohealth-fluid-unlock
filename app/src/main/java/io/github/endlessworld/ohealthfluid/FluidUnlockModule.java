@@ -191,6 +191,27 @@ public final class FluidUnlockModule extends XposedModule {
      * <p>只改 proto 字段，重复卡的去重判断仍然沿用原逻辑（返回值不碰）。
      */
     private void hookForceIndicator(ClassLoader cl) {
+        // 路径 1（通用，同时兼容 6.9.40 与 6.11.10+）：
+        // 直接 hook protobuf Builder 的 setUpdateIndicator(int)，把 1 改写成 2，
+        // 确保手表桌面弧形指示窗持续保持展开刷新态，不因 1/2 交替而在图标与文字间闪烁。
+        final String protoBuilder = "com.heytap.health.watch.notification.SeedingCardStyleProto$Builder";
+        try {
+            final Class<?> bc = Class.forName(protoBuilder, false, cl);
+            final Method setInd = bc.getDeclaredMethod("setUpdateIndicator", int.class);
+            setInd.setAccessible(true);
+            hook(setInd).intercept(chain -> {
+                final Object arg0 = chain.getArg(0);
+                if (arg0 instanceof Integer && ((Integer) arg0) == 1) {
+                    return chain.proceed(new Object[]{2});
+                }
+                return chain.proceed();
+            });
+            log(Log.INFO, TAG, "hooked indicator: SeedingCardStyleProto$Builder#setUpdateIndicator(1->2)");
+        } catch (Throwable t) {
+            logSoft("hookForceIndicator", protoBuilder + "#setUpdateIndicator", t);
+        }
+
+        // 路径 2（6.9.40 兜底）：ConverterWorker#isDuplicateFluidSeedingCard
         final String cls = "com.heytap.health.watch.notification.impl.transceiver.convert"
                 + ".ConverterWorker";
         try {
