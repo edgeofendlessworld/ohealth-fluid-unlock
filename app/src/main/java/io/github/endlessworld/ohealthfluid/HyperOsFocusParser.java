@@ -233,7 +233,26 @@ final class HyperOsFocusParser {
                             }
                             final JSONObject pi = left.optJSONObject("picInfo");
                             if (pi != null) {
-                                islandPicKey = firstNonEmpty(pi.optString("pic"));
+                                islandPicKey = firstNonEmpty(pi.optString("pic"),
+                                        pi.optString("picDark"), pi.optString("picLight"));
+                            }
+                        }
+                    }
+                    if (islandPicKey.isEmpty()) {
+                        final JSONObject small = island.optJSONObject("smallIslandArea");
+                        if (small != null) {
+                            final JSONObject spi = small.optJSONObject("picInfo");
+                            if (spi != null) {
+                                islandPicKey = firstNonEmpty(spi.optString("pic"),
+                                        spi.optString("picDark"), spi.optString("picLight"));
+                            }
+                            if (islandPicKey.isEmpty()) {
+                                final JSONObject cpi = small.optJSONObject("combinePicInfo");
+                                final JSONObject inner = cpi != null ? cpi.optJSONObject("picInfo") : null;
+                                if (inner != null) {
+                                    islandPicKey = firstNonEmpty(inner.optString("pic"),
+                                            inner.optString("picDark"));
+                                }
                             }
                         }
                     }
@@ -242,10 +261,19 @@ final class HyperOsFocusParser {
                     data.islandText = firstNonEmpty(src.optString("ticker"), root.optString("ticker"));
                 }
 
-                // 6) 主图标 key
-                final JSONObject picInfo = src.optJSONObject("picInfo");
-                if (picInfo != null) {
-                    mainPicKey = firstNonEmpty(picInfo.optString("pic"));
+                // 6) 主图标 key：导航类应用优先取手机超级岛左侧的实时转向箭头（islandPicKey），
+                //    其次再取 picInfo / highlightInfo.picFunction / tickerPic。
+                final boolean isMapPkg = "com.baidu.BaiduMap".equals(sbn.getPackageName())
+                        || "com.autonavi.minimap".equals(sbn.getPackageName());
+                if (isMapPkg && !islandPicKey.isEmpty()) {
+                    mainPicKey = islandPicKey;
+                }
+                if (mainPicKey.isEmpty()) {
+                    final JSONObject picInfo = src.optJSONObject("picInfo");
+                    if (picInfo != null) {
+                        mainPicKey = firstNonEmpty(picInfo.optString("pic"),
+                                picInfo.optString("picDark"), picInfo.optString("picLight"));
+                    }
                 }
                 if (mainPicKey.isEmpty() && hl != null) {
                     mainPicKey = firstNonEmpty(hl.optString("picFunction"));
@@ -272,13 +300,16 @@ final class HyperOsFocusParser {
                 }
             }
 
-            // 8) miui.focus.pics 提取图标（补充 miui.focus.pic_ticker 兜底）
+            // 8) miui.focus.pics 提取图标（若指定 key 没取到，遍历 pics 找最佳转向/主图标兜底）
             if (pics != null) {
                 if (mainPicKey.isEmpty() && pics.containsKey(KEY_FOCUS_PIC_TICKER)) {
                     mainPicKey = KEY_FOCUS_PIC_TICKER;
                 }
-                data.mainIconPng = extractPicPng(pics, mainPicKey, ctx);
-                data.progressIconPng = extractPicPng(pics, progressPicKey, ctx);
+                data.mainIconPng = extractPicPng(pics, mainPicKey, ctx, sbn.getPackageName());
+                if (data.mainIconPng == null) {
+                    data.mainIconPng = findFallbackFocusPic(pics, progressPicKey, ctx, sbn.getPackageName());
+                }
+                data.progressIconPng = extractPicPng(pics, progressPicKey, ctx, sbn.getPackageName());
             }
 
             // 9) 只要存在自定义焦点 RemoteViews（miui.focus.rv / rv.island.expand / rvBar），
@@ -297,7 +328,8 @@ final class HyperOsFocusParser {
                     + ", progress=" + data.progress + " (pts=" + data.progressPoints + ")"
                     + ", island=" + data.islandText
                     + ", rvTexts=" + data.rvTexts
-                    + ", mainPic=" + (data.mainIconPng != null ? data.mainIconPng.length + "B" : "none")
+                    + ", picsKeys=" + (pics != null ? pics.keySet() : "null")
+                    + ", mainPic=" + mainPicKey + ":" + (data.mainIconPng != null ? data.mainIconPng.length + "B" : "none")
                     + ", progPic=" + (data.progressIconPng != null ? data.progressIconPng.length + "B" : "none"));
 
             return (data.hasText() || data.hasProgress() || data.mainIconPng != null) ? data : null;
@@ -316,7 +348,7 @@ final class HyperOsFocusParser {
         return false;
     }
 
-    private static byte[] extractPicPng(Bundle pics, String key, Context ctx) {
+    private static byte[] extractPicPng(Bundle pics, String key, Context ctx, String srcPkg) {
         if (pics == null || key == null || key.isEmpty()) {
             return null;
         }
@@ -329,7 +361,21 @@ final class HyperOsFocusParser {
             if (obj instanceof Bitmap) {
                 bmp = (Bitmap) obj;
             } else if (obj instanceof Icon && ctx != null) {
-                final Drawable d = ((Icon) obj).loadDrawable(ctx);
+                Drawable d = null;
+                try {
+                    d = ((Icon) obj).loadDrawable(ctx);
+                } catch (Throwable ignored) {
+                    // 部分资源型 Icon 需要源应用 Context
+                }
+                if (d == null && srcPkg != null && !srcPkg.isEmpty()) {
+                    try {
+                        final Context pkgCtx = ctx.createPackageContext(
+                                srcPkg, Context.CONTEXT_IGNORE_SECURITY);
+                        d = ((Icon) obj).loadDrawable(pkgCtx);
+                    } catch (Throwable ignored) {
+                        // 忽略
+                    }
+                }
                 if (d != null) {
                     bmp = drawableToBitmap(d);
                 }
@@ -344,6 +390,32 @@ final class HyperOsFocusParser {
             Log.d(TAG, "[FOCUS] pic extract failed key=" + key + ": " + t.getClass().getSimpleName());
             return null;
         }
+    }
+
+    /** 当 JSON 里未直接给出有效 key 时，扫描 miui.focus.pics 优先找转向/导航/岛图标。 */
+    private static byte[] findFallbackFocusPic(Bundle pics, String skipKey,
+                                               Context ctx, String srcPkg) {
+        String bestKey = null;
+        for (String k : pics.keySet()) {
+            if (k == null || k.equals(skipKey)) {
+                continue;
+            }
+            final String low = k.toLowerCase();
+            if (low.contains("bg") || low.contains("app_icon") || low.contains("logo")) {
+                continue;
+            }
+            if (low.contains("turn") || low.contains("arrow") || low.contains("nav")
+                    || low.contains("guide") || low.contains("island") || low.contains("ticker")) {
+                final byte[] png = extractPicPng(pics, k, ctx, srcPkg);
+                if (png != null) {
+                    return png;
+                }
+            }
+            if (bestKey == null) {
+                bestKey = k;
+            }
+        }
+        return bestKey != null ? extractPicPng(pics, bestKey, ctx, srcPkg) : null;
     }
 
     private static Bitmap drawableToBitmap(Drawable d) {

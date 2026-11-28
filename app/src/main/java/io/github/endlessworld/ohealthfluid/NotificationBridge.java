@@ -436,15 +436,20 @@ final class NotificationBridge {
      */
     private static boolean isDuplicate(StatusBarNotification sbn, String title, String body) {
         final String key = keyOf(sbn);
-        // 把 HyperOS 焦点通知 JSON / ticker 一并纳入去重签名：文案不变但进度百分比在推进时，必须放行刷新！
+        // 把 HyperOS 焦点通知 JSON / ticker / 图片对象哈希一并纳入去重签名：
+        // 百度/高德换转向箭头时常复用同一个 pic key 名但替换了 miui.focus.pics 里的 Icon/Bitmap，
+        // 若不把 pics 纳入签名就会把转向箭头切换当成重复通知丢掉！
         final Bundle extras = sbn.getNotification() != null ? sbn.getNotification().extras : null;
         final String focusRaw = extras != null ? extras.getString("miui.focus.param") : null;
         final String focusCustom = extras != null ? extras.getString("miui.focus.param.custom") : null;
         final String focusTicker = extras != null ? extras.getString("miui.focus.ticker") : null;
+        final Bundle focusPics = extras != null ? extras.getBundle("miui.focus.pics") : null;
+        final int picsSig = focusPicsSig(focusPics);
         final String sig = title + '\u0001' + body
                 + '\u0001' + (focusRaw == null ? "" : focusRaw.hashCode())
                 + '\u0001' + (focusCustom == null ? "" : focusCustom.hashCode())
-                + '\u0001' + (focusTicker == null ? "" : focusTicker);
+                + '\u0001' + (focusTicker == null ? "" : focusTicker)
+                + '\u0001' + picsSig;
         synchronized (LAST_SIG) {
             if (sig.equals(LAST_SIG.get(key))) {
                 return true;
@@ -455,5 +460,18 @@ final class NotificationBridge {
             }
         }
         return false;
+    }
+
+    private static int focusPicsSig(Bundle pics) {
+        if (pics == null || pics.isEmpty()) {
+            return 0;
+        }
+        int h = 1;
+        for (String k : pics.keySet()) {
+            final Object v = pics.get(k);
+            h = 31 * h + (k == null ? 0 : k.hashCode());
+            h = 31 * h + (v == null ? 0 : System.identityHashCode(v));
+        }
+        return h;
     }
 }

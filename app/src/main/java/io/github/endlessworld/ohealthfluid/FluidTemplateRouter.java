@@ -1032,10 +1032,13 @@ final class FluidTemplateRouter {
             return "";
         }
         final String[] turns = {
+                "向左前方", "向右前方", "向左后方", "向右后方",
                 "左前方", "右前方", "左后方", "右后方",
+                "左转掉头", "右转掉头", "左转调头", "右转调头",
+                "稍向左", "稍向右", "偏左", "偏右",
                 "左前", "右前", "左后", "右后",
                 "左转", "右转", "掉头", "调头",
-                "靠左", "靠右", "向左", "向右", "左拐", "右拐",
+                "靠左", "靠右", "向左", "向右", "左拐", "右拐", "左行", "右行",
         };
         for (String turn : turns) {
             if (text.contains(turn)) {
@@ -1061,15 +1064,23 @@ final class FluidTemplateRouter {
 
     static int turnAngle(String text) {
         switch (turnLabel(text)) {
+            case "向左前方":
             case "左前方":
             case "左前":
+            case "稍向左":
+            case "偏左":
                 return -45;
+            case "向右前方":
             case "右前方":
             case "右前":
+            case "稍向右":
+            case "偏右":
                 return 45;
+            case "向左后方":
             case "左后方":
             case "左后":
                 return -135;
+            case "向右后方":
             case "右后方":
             case "右后":
                 return 135;
@@ -1077,12 +1088,18 @@ final class FluidTemplateRouter {
             case "向左":
             case "左拐":
             case "靠左":
+            case "左行":
                 return -90;
             case "右转":
             case "向右":
             case "右拐":
             case "靠右":
+            case "右行":
                 return 90;
+            case "左转掉头":
+            case "右转掉头":
+            case "左转调头":
+            case "右转调头":
             case "掉头":
             case "调头":
                 return 180;
@@ -1137,31 +1154,68 @@ final class FluidTemplateRouter {
             final Canvas canvas = new Canvas(bmp);
             canvas.drawColor(0x00000000);
 
-            final float cx = size / 2f;
-            final float cy = size / 2f;
-            final float half = 46f;
+            final int angle = turnAngle(text);
+            final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+            stroke.setColor(0xFFFFFFFF);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(14f);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
 
-            canvas.save();
-            canvas.rotate(turnAngle(text), cx, cy);
+            final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fill.setColor(0xFFFFFFFF);
+            fill.setStyle(Paint.Style.FILL);
 
-            final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            paint.setColor(0xFFFFFFFF);
-            paint.setStyle(Paint.Style.FILL);
+            if (angle == -90 || angle == 90) {
+                // 90° 折线左转 / 右转（↰ / ↱）
+                final boolean left = angle == -90;
+                final float sx = left ? 76f : 44f;
+                final float tipX = left ? 22f : 98f;
+                final float headBaseX = left ? 46f : 74f;
 
-            final float headTop = cy - half;
-            final float headBase = cy - half * 0.22f;
-            final float shaftBottom = cy + half;
-            final float headHalf = half * 0.46f;
-            final float shaftHalf = half * 0.14f;
+                final Path stem = new Path();
+                stem.moveTo(sx, 98f);
+                stem.lineTo(sx, 48f);
+                stem.quadTo(sx, 36f, left ? sx - 12f : sx + 12f, 36f);
+                stem.lineTo(headBaseX, 36f);
+                canvas.drawPath(stem, stroke);
 
-            canvas.drawRect(cx - shaftHalf, headBase, cx + shaftHalf, shaftBottom, paint);
-            final Path head = new Path();
-            head.moveTo(cx, headTop);
-            head.lineTo(cx + headHalf, headBase);
-            head.lineTo(cx - headHalf, headBase);
-            head.close();
-            canvas.drawPath(head, paint);
-            canvas.restore();
+                final Path head = new Path();
+                head.moveTo(tipX, 36f);
+                head.lineTo(headBaseX, 16f);
+                head.lineTo(headBaseX, 56f);
+                head.close();
+                canvas.drawPath(head, fill);
+            } else if (angle == 180) {
+                // 掉头 U 型箭头
+                final Path u = new Path();
+                u.moveTo(78f, 96f);
+                u.lineTo(78f, 44f);
+                u.cubicTo(78f, 18f, 40f, 18f, 40f, 44f);
+                u.lineTo(40f, 70f);
+                canvas.drawPath(u, stroke);
+
+                final Path head = new Path();
+                head.moveTo(40f, 96f);
+                head.lineTo(20f, 68f);
+                head.lineTo(60f, 68f);
+                head.close();
+                canvas.drawPath(head, fill);
+            } else {
+                // 直行 / 斜向（-45° / +45° 等）
+                final float cx = size / 2f;
+                final float cy = size / 2f;
+                canvas.save();
+                canvas.rotate(angle, cx, cy);
+                canvas.drawLine(cx, 98f, cx, 44f, stroke);
+                final Path head = new Path();
+                head.moveTo(cx, 16f);
+                head.lineTo(cx + 22f, 46f);
+                head.lineTo(cx - 22f, 46f);
+                head.close();
+                canvas.drawPath(head, fill);
+                canvas.restore();
+            }
 
             return toPng(bmp);
         } catch (Throwable t) {
