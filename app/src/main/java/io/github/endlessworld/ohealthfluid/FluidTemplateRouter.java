@@ -54,8 +54,11 @@ final class FluidTemplateRouter {
     private static final Pattern ROUTE_PAIR_PATTERN = Pattern.compile(
             "([\\u4e00-\\u9fa5]{2,6}站?)\\s*(?:-|—|–|→|->|至|到|开往)\\s*([\\u4e00-\\u9fa5]{2,6}站?)");
 
+    private static final Pattern DATE_PATTERN = Pattern.compile(
+            "(\\d{4}[/\\-]\\d{1,2}[/\\-]\\d{1,2}|\\d{1,2}月\\d{1,2}日)");
+
     private static final Pattern GATE_PATTERN = Pattern.compile(
-            "((?:检票口|登机口|候车室|站台|口)[：:\\s]*[A-Za-z0-9\\u4e00-\\u9fa5]{1,8})");
+            "((?:检票口|登机口|候车室|站台|口)[：:\\s]*[A-Za-z0-9\\u4e00-\\u9fa5\\-]{1,8})");
 
     private static final Pattern SEAT_PATTERN = Pattern.compile(
             "(\\d{1,2}车\\d{1,3}[A-Fa-f]?号?|T\\d航站楼|[A-Z]\\d{1,2}值机)");
@@ -108,7 +111,7 @@ final class FluidTemplateRouter {
 
         // 2) 航班 / 高铁 / 12306
         if (isTravelApp(pkg) || looksLikeTravelTicket(all)) {
-            return buildTravel(pkg, safeTitle, safeBody, appIcon);
+            return buildTravel(pkg, safeTitle, safeBody, appIcon, focus);
         }
 
         // 3) 公交 / 地铁出行、到站提醒（优先于普通地图导航，避免被导航抢走）
@@ -182,14 +185,16 @@ final class FluidTemplateRouter {
     // ------------------------------------------------------------------
 
     private static FluidTemplateSpec buildTravel(String pkg, String title, String body,
-                                                 byte[] appIcon) {
+                                                 byte[] appIcon,
+                                                 HyperOsFocusParser.FocusData focus) {
         final FluidTemplateSpec spec = new FluidTemplateSpec("travel", "custom:travel");
         final String all = title + " " + body;
 
         final String number = extractFirstGroup(TRAIN_NO_PATTERN, all,
                 extractFirstGroup(FLIGHT_NO_PATTERN, all, ""));
-        final String[] stations = extractStationPair(all);
+        final String[] stations = extractStationPair(all, focus);
         final String[] times = extractTimes(all);
+        final String date = extractFirstGroup(DATE_PATTERN, all, "");
         final String gate = extractFirstGroup(GATE_PATTERN, all, "");
         final String seat = extractFirstGroup(SEAT_PATTERN, all, "");
 
@@ -199,10 +204,16 @@ final class FluidTemplateRouter {
         final String arrTime = times[1];
 
         // 手表 e6/w.l 专属 travel 槽位
-        spec.addText("title", title.isEmpty() ? (number.isEmpty() ? "出行行程" : number) : title);
+        final String displayTitle = !number.isEmpty()
+                ? (title.contains(number) ? title : (number + " " + (title.isEmpty() ? "行程提醒" : title)))
+                : (title.isEmpty() ? "出行行程" : title);
+        spec.addText("title", displayTitle);
         if (!number.isEmpty()) {
             spec.addText("number", number, 0xFF66C7FF, 0);
             spec.addText("compatLeftText", number, 0xFFFFFFFF, 0);
+        }
+        if (!date.isEmpty()) {
+            spec.addText("date", date, 0xCCFFFFFF, 0);
         }
         if (!depStation.isEmpty()) {
             spec.addText("departureStation", depStation);
@@ -217,7 +228,7 @@ final class FluidTemplateRouter {
             spec.addText("arrivalTime", arrTime, 0xCCFFFFFF, 0);
         }
         final String sub1 = !gate.isEmpty() ? gate : (!depTime.isEmpty() ? (depTime + " 出发") : body);
-        final String sub2 = !seat.isEmpty() ? seat : body;
+        final String sub2 = !seat.isEmpty() ? seat : "";
         spec.addText("subTitle1", sub1, 0xFFFFD166, 0);
         if (!sub2.isEmpty() && !sub2.equals(sub1)) {
             spec.addText("subTitle2", sub2, 0xCCFFFFFF, 0);
@@ -230,15 +241,15 @@ final class FluidTemplateRouter {
         // 同时补 B1/C1/C2 兜底，兼容回落到 center:common 的固件
         final String headline = !depStation.isEmpty() && !arrStation.isEmpty()
                 ? (depStation + " → " + arrStation)
-                : (title.isEmpty() ? number : title);
+                : displayTitle;
         spec.addText("B1", headline);
         spec.addText("C1", sub1, 0xFFFFD166, 0);
         if (!sub2.isEmpty()) {
             spec.addText("C2", sub2, 0xCCFFFFFF, 0);
         }
 
-        spec.indicatorText = !gate.isEmpty() ? shortSummary(gate, 8)
-                : (!number.isEmpty() ? number : shortSummary(headline, 8));
+        spec.indicatorText = !number.isEmpty() ? number
+                : (!gate.isEmpty() ? shortSummary(gate, 8) : shortSummary(headline, 8));
         spec.addText("B", spec.indicatorText, 0xFF66C7FF, 0);
 
         final byte[] icon = appIcon != null ? appIcon : drawBadgePng("行", 0xFF0088FF, 120);
@@ -251,7 +262,7 @@ final class FluidTemplateRouter {
         spec.legacyC1 = sub1;
         spec.legacyC2 = sub2;
         spec.defaultC = headline;
-        spec.stateFingerprint = ("travel:" + number + "|" + gate + "|" + depTime).hashCode();
+        spec.stateFingerprint = ("travel:" + number + "|" + depStation + "|" + arrStation + "|" + gate + "|" + depTime).hashCode();
         return spec;
     }
 
@@ -789,12 +800,51 @@ final class FluidTemplateRouter {
         return fallback;
     }
 
-    private static String[] extractStationPair(String text) {
+    private static String[] extractStationPair(String text, HyperOsFocusParser.FocusData focus) {
         final Matcher m = ROUTE_PAIR_PATTERN.matcher(text);
         if (m.find()) {
             return new String[]{m.group(1).trim(), m.group(2).trim()};
         }
+        // HyperOS 12306/航旅焦点卡片里，出发站与到达站是两个独立的 TextView（如 ["济南", "大明湖"]），
+        // 中间没有 "-" 或 "→" 连接符，这里按纯中文短站名从 rvTexts 中顺序配对。
+        if (focus != null && !focus.rvTexts.isEmpty()) {
+            final List<String> candidates = new ArrayList<>(2);
+            for (String raw : focus.rvTexts) {
+                final String t = raw == null ? "" : raw.trim();
+                if (isLikelyStationToken(t)) {
+                    candidates.add(t);
+                    if (candidates.size() == 2) {
+                        return new String[]{candidates.get(0), candidates.get(1)};
+                    }
+                }
+            }
+        }
         return new String[]{"", ""};
+    }
+
+    private static boolean isLikelyStationToken(String t) {
+        if (t.length() < 2 || t.length() > 6) {
+            return false;
+        }
+        for (int i = 0; i < t.length(); i++) {
+            final char c = t.charAt(i);
+            if (c < '\u4e00' || c > '\u9fa5') {
+                return false;
+            }
+        }
+        // 排除焦点卡片常见的非站名中文标签
+        final String[] noise = {
+                "购票成功", "退票成功", "改签成功", "乘车码", "检票口", "登机口",
+                "候车室", "中国铁路", "提供服务", "正在检票", "停止检票", "待检票",
+                "已发车", "已到达", "正点", "晚点", "值机", "起飞", "降落",
+                "行程提醒", "购票通知", "车票信息", "查看详情",
+        };
+        for (String n : noise) {
+            if (t.contains(n) || n.equals(t)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String[] extractTimes(String text) {

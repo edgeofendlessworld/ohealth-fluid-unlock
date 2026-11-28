@@ -15,6 +15,8 @@ import android.util.Log;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 小米澎湃 OS（HyperOS）焦点通知（{@code miui.focus.param} + {@code miui.focus.pics}）解析器。
@@ -76,9 +78,11 @@ final class HyperOsFocusParser {
         byte[] mainIconPng;
         /** 焦点通知进度条滑块图 PNG（骑行/步行/汽车/骑手官方图标，对应手表 D12）。 */
         byte[] progressIconPng;
+        /** 从 {@code miui.focus.rv*} 自定义 RemoteViews 提取的全部可见文本（按界面顺序）。 */
+        final List<String> rvTexts = new ArrayList<>();
 
         boolean hasText() {
-            return !title.isEmpty() || !content.isEmpty() || !highlightTitle.isEmpty();
+            return !title.isEmpty() || !content.isEmpty() || !highlightTitle.isEmpty() || !rvTexts.isEmpty();
         }
 
         boolean hasProgress() {
@@ -277,9 +281,11 @@ final class HyperOsFocusParser {
                 data.progressIconPng = extractPicPng(pics, progressPicKey, ctx);
             }
 
-            // 9) 若焦点通知使用了自定义 RemoteViews（miui.focus.rv / rv.island.expand / rvBar），
-            //    从其中提取未填满的文案、真实 ProgressBar 百分比与主图。
-            if (hasFocusRv && (!data.hasText() || !data.hasProgress() || data.mainIconPng == null)) {
+            // 9) 只要存在自定义焦点 RemoteViews（miui.focus.rv / rv.island.expand / rvBar），
+            //    就必须展开提取全部可见 TextView / ProgressBar / ImageView：
+            //    12306、百度地图等在 miui.focus.param 里往往只放了 "购票成功通知" 等占位标题，
+            //    真正的车次/站点/时间/座位/检票口全在 miui.focus.rv 里。
+            if (hasFocusRv) {
                 FluidInjector.enrichFromFocusRemoteViews(sbn, data);
             }
 
@@ -290,7 +296,7 @@ final class HyperOsFocusParser {
                     + ", hl=" + data.highlightTitle + "/" + data.highlightContent
                     + ", progress=" + data.progress + " (pts=" + data.progressPoints + ")"
                     + ", island=" + data.islandText
-                    + ", hasRv=" + hasFocusRv
+                    + ", rvTexts=" + data.rvTexts
                     + ", mainPic=" + (data.mainIconPng != null ? data.mainIconPng.length + "B" : "none")
                     + ", progPic=" + (data.progressIconPng != null ? data.progressIconPng.length + "B" : "none"));
 

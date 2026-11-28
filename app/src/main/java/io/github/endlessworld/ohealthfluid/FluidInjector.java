@@ -329,11 +329,13 @@ final class FluidInjector {
         final Notification n = sbn.getNotification();
         final Bundle extras = n.extras;
 
-        // 0) 最高优先级：小米 HyperOS 焦点通知（miui.focus.param）
-        //    包含精确的实时转向文案、剩余距离/时间、车牌、取餐码，不会被占位词 "正在骑行导航" 掩盖。
+        // 0) 最高优先级：小米 HyperOS 焦点通知（miui.focus.param + miui.focus.rv）
+        //    包含精确的实时转向文案、剩余距离/时间、车次/站点/时间/检票口、车牌、取餐码。
         final HyperOsFocusParser.FocusData focus = HyperOsFocusParser.parse(sbn, appContext());
         if (focus != null && focus.hasText()) {
-            final String fTitle = !focus.title.isEmpty() ? focus.title : focus.highlightTitle;
+            final String fTitle = !focus.title.isEmpty() ? focus.title
+                    : (!focus.highlightTitle.isEmpty() ? focus.highlightTitle
+                    : (!focus.rvTexts.isEmpty() ? focus.rvTexts.get(0) : ""));
             final StringBuilder fBody = new StringBuilder();
             appendUnique(fBody, focus.content);
             appendUnique(fBody, focus.subContent);
@@ -341,6 +343,11 @@ final class FluidInjector {
                 appendUnique(fBody, focus.highlightTitle);
             }
             appendUnique(fBody, focus.highlightContent);
+            for (String t : focus.rvTexts) {
+                if (!t.equals(fTitle)) {
+                    appendUnique(fBody, t);
+                }
+            }
             return new String[]{fTitle, fBody.toString()};
         }
 
@@ -413,21 +420,22 @@ final class FluidInjector {
                     sbn.getPackageName(), Context.CONTEXT_IGNORE_SECURITY);
             final View root = rv.apply(pkgCtx, new FrameLayout(pkgCtx));
 
-            if (!data.hasText()) {
-                final List<String> texts = new ArrayList<>();
-                collectTexts(root, texts);
-                if (!texts.isEmpty()) {
+            final List<String> texts = new ArrayList<>();
+            collectTexts(root, texts);
+            if (!texts.isEmpty()) {
+                data.rvTexts.addAll(texts);
+                if (data.title.isEmpty()) {
                     data.title = texts.get(0);
-                    if (texts.size() > 1) {
-                        data.content = texts.get(1);
+                }
+                if (data.content.isEmpty() && texts.size() > 1) {
+                    data.content = texts.get(1);
+                }
+                if (data.subContent.isEmpty() && texts.size() > 2) {
+                    final StringBuilder sb = new StringBuilder();
+                    for (int i = 2; i < texts.size(); i++) {
+                        appendUnique(sb, texts.get(i));
                     }
-                    if (texts.size() > 2) {
-                        final StringBuilder sb = new StringBuilder();
-                        for (int i = 2; i < texts.size(); i++) {
-                            appendUnique(sb, texts.get(i));
-                        }
-                        data.subContent = sb.toString();
-                    }
+                    data.subContent = sb.toString();
                 }
             }
             if (!data.hasProgress()) {
