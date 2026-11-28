@@ -784,6 +784,9 @@ final class FluidTemplateRouter {
      * 过滤掉广告、营销活动、签到红包、限行提醒、版本更新等无关推送。
      */
     private static boolean isNavigationRelevant(String text, HyperOsFocusParser.FocusData focus) {
+        if (isBareNavPlaceholder(text)) {
+            return false;
+        }
         if (focus != null) {
             return true;
         }
@@ -803,6 +806,24 @@ final class FluidTemplateRouter {
             }
         }
         return !turnLabel(text).isEmpty() && distanceMeters(text, "") >= 0;
+    }
+
+    /**
+     * 过滤掉只有占位词的常驻提示（如 "正在骑行导航"、"百度地图 正在骑行导航"、"正在步行导航"），
+     * 避免覆盖或顶掉真正的转向导航卡片。
+     */
+    private static boolean isBareNavPlaceholder(String text) {
+        if (text == null) {
+            return false;
+        }
+        final String stripped = text
+                .replace("百度地图", "")
+                .replace("高德地图", "")
+                .replace("正在骑行导航", "")
+                .replace("正在步行导航", "")
+                .replaceAll("[\\s·•,，。!！:：\\-]", "");
+        return stripped.isEmpty()
+                && (text.contains("正在骑行导航") || text.contains("正在步行导航"));
     }
 
     private static boolean isTravelApp(String pkg) {
