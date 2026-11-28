@@ -197,9 +197,11 @@ final class FluidInjector {
             fluidData.putBoolean("key_process_transit_is_transfer_line", tp.isTransferLine);
         }
 
-        // 7) 震动档位 & 强制显示标记
+        // 7) 震动档位 & 强提醒弹卡标记：
+        //    手表端 Le6/m#s 与 FluidDisplayCoordinator 在 notifyLevel=1 且 forceShow=true 时
+        //    才会主动亮屏/弹卡并调用 q.T(52) 震动；静默刷新（notifyLevel=0）时关掉 forceShow。
         fluidData.putInt(NOTIFY_LEVEL_KEY, notifyLevel);
-        fluidData.putBoolean("KEY_NOTIFY_FORCE_SHOW", true);
+        fluidData.putBoolean("KEY_NOTIFY_FORCE_SHOW", notifyLevel >= 1);
 
         // 8) 旧协议扁平键 + DEFAULT_C 兜底
         final String titleSafe = title == null ? "" : title;

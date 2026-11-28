@@ -131,10 +131,10 @@ FluidConfigCenter.getSupportApp(dataSourcePkgName);   // null 就 return false
 | **公交 / 地铁出行与到站** | 百度地图、高德地图、支付宝（含线路/站数/到站文案） | `center:public-transit-arrive` / `center:realtime_vehicle_arrival` / `center:public-transit1` | 到站提醒、实时车辆到站（`C4`/`C5`/`G5`）、乘车中多站 `key_process_transit_*` 站点进度条 |
 | **取餐码 / 取件码** | 取单码提醒、或任意白名单通知含取餐码/取件码/核销码 | `center:access-code` | `C1` 主取码、`C2` 副文、`B1` 标题、`D20` 图标（手表 `Le6/b0#d` 实测映射），桌面指示窗 `B` 直接显示取码 |
 | **航班 / 高铁 / 12306** | 航旅纵横、国铁吉讯、12306、含车次/航班号通知 | `custom:travel` | `departureStation` / `arrivalStation` / `departureTime` / `arrivalTime` / `number` / `subTitle1`（检票口/登机口）/ `subTitle2`（座位/航站楼） |
-| **地图导航** | 百度地图、高德地图 | `center:common` | `FluidExpandTemplate3` 双行大字+大图标面板（优先复用 `RemoteViews`/`largeIcon` 原生转向图，兜底自绘箭头），`B` 距离指示窗；转向变化及临近路口 **100m / 30m / 5m** 各震动一次 |
+| **地图导航** | 百度地图、高德地图 | `center:common` | `FluidExpandTemplate3` 双行大字+大图标面板（优先复用 `RemoteViews`/`largeIcon` 原生转向图，兜底自绘箭头），`B` 距离指示窗；转向变化及距离跨入 **200-50m / 50-5m / <5m** 档位时各震动一次 |
 
 - **双版本兼容（`OHealthCompat`）**：同时兼容 **OPPO 健康 6.9.40**（未混淆）与 **6.11.10+**（R8 混淆后的 `jg0.f`、`impl.fluid.external.a`、`impl.fluid.j`、`t0`、`zs.h1`、`zs.f1` 等）。
-- **关键节点震动**：`KEY_NOTIFY_LEVEL` = 1 只在卡片首次出现或关键状态变化（导航转向与 100m/30m/5m 距离阈值 / 外卖阶段推进 / 司机到达 / 取码变化 / 即将到站 / 检票口变化）时触发，其余静默更新。
+- **关键节点震动**：`KEY_NOTIFY_LEVEL` = 1 只在卡片首次出现或关键状态变化（导航转向与 200-50m / 50-5m / <5m 距离档位 / 外卖阶段推进 / 司机到达 / 取码变化 / 即将到站 / 检票口变化）时触发，其余静默更新。
 
 ---
 

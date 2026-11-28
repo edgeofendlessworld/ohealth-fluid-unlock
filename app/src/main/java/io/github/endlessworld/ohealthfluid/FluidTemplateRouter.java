@@ -681,11 +681,13 @@ final class FluidTemplateRouter {
         spec.legacyC1 = subText.isEmpty() ? mainText : subText;
         spec.defaultC = mainText;
 
-        // 导航震动指纹：转向动作变化 + 临近路口/目的地距离分档（100m / 30m / 5m 各震一次）
+        // 导航震动指纹：转向动作变化 + 剩余距离范围分档（200-50m / 50-5m / <5m 各震一次）。
+        // 不再要求文案里必须出现转向词（很多地图只在箭头图标里画方向，文字里只有距离），
+        // 只要提取到有效距离且跨入新档位就触发震动。
         final int angle = turnAngle(all);
         final boolean arriving = all.contains("到达") || all.contains("目的地");
         final int meters = distanceMeters(title, body);
-        final int distBucket = (angle != 0 || arriving) ? navDistanceBucket(meters) : 0;
+        final int distBucket = navDistanceBucket(meters);
         spec.stateFingerprint = angle * 16 + (arriving ? 8 : 0) + distBucket;
         return spec;
     }
@@ -893,15 +895,23 @@ final class FluidTemplateRouter {
         }
     }
 
-    /** 导航临近路口距离分档：>100m → 0，≤100m → 1，≤30m → 2，≤5m → 3。 */
+    /**
+     * 导航距离范围分档：
+     * <ul>
+     *   <li>{@code > 200m} 或无距离 → 0</li>
+     *   <li>{@code (50m, 200m]}（200-50 档）→ 1</li>
+     *   <li>{@code [5m, 50m]}（50-5 档）→ 2</li>
+     *   <li>{@code < 5m}（小于 5 档）→ 3</li>
+     * </ul>
+     */
     private static int navDistanceBucket(int meters) {
-        if (meters < 0 || meters > 100) {
+        if (meters < 0 || meters > 200) {
             return 0;
         }
-        if (meters <= 5) {
+        if (meters < 5) {
             return 3;
         }
-        if (meters <= 30) {
+        if (meters <= 50) {
             return 2;
         }
         return 1;
