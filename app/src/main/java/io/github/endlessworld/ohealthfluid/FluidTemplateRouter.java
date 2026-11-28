@@ -75,8 +75,15 @@ final class FluidTemplateRouter {
     private static final Pattern ETA_MIN_PATTERN = Pattern.compile(
             "(?:约|预计|还有|剩余|剩)?\\s*(\\d{1,3})\\s*(?:分钟|分)");
 
+    private static final Pattern REMAIN_DIST_PATTERN = Pattern.compile(
+            "(?:剩余|剩|全程|距目的地)\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(公里|千米|米|km|KM|m)");
+
     private static final Pattern DISTANCE_PATTERN = Pattern.compile(
             "([0-9]+(?:\\.[0-9]+)?)\\s*(公里|千米|米|km|KM|m)");
+
+    /** 记录每次导航会话观测到的最大剩余距离（米），用于估算 2 段进度条百分比。 */
+    private static final java.util.Map<String, Integer> NAV_MAX_REMAIN_METERS =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private FluidTemplateRouter() {
     }
@@ -570,9 +577,10 @@ final class FluidTemplateRouter {
 
     private static FluidTemplateSpec buildNavigation(String pkg, String title, String body,
                                                      byte[] appIcon, byte[] notifIcon) {
-        // 必须用 center:common（不能用 center:compat！compat 会被手表降级成单行文字卡）。
-        // center:common 且无进度条时，手表 FluidDetailsView 会走 FluidExpandTemplate3（Lf2/d;->G），
-        // 渲染为「左侧大图标 + 42sp 大号主标题 (B1) + 副标题 (C2/C1)」的原生导航卡片样式。
+        // 原生导航流体云卡片 = center:common + 2 段进度条（FluidExpandTemplate1）：
+        //   左上 D1 = 转向箭头；右上 B1 = 主转向文案（如 "23米后左转"），C2 = 路名/补充（如 "到马路斜对面"）；
+        //   中间 = 2 段进度条（ALL_STEPS=2，蓝色 F_COLOR=#009DFF）+ D12 骑行/步行/驾车剪影图标；
+        //   底部 KEY_D13_NODES = [左端剩余距离与时间（如 "剩余2km，约9分钟"）, 右端 "目的地"]。
         final FluidTemplateSpec spec = new FluidTemplateSpec("navigation", "center:common");
         final String all = title + " " + body;
 
@@ -600,7 +608,7 @@ final class FluidTemplateRouter {
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         }
 
-        // 优先用地图通知自带的原生转向箭头图（RemoteViews ImageView / largeIcon），取不到再自绘箭头
+        // 优先用地图通知自带的原生转向箭头图（RemoteViews ImageView / largeIcon），取不到再自绘折线转向箭头
         final byte[] arrow = notifIcon != null ? notifIcon : turnArrowPng(all);
         final byte[] shared = arrow != null ? arrow : appIcon;
         if (shared != null) {
@@ -608,7 +616,21 @@ final class FluidTemplateRouter {
             spec.addImage("A1", shared, false);
         }
 
-        spec.setGradient(0xFF0A2A36, 0xFF051318);
+        // 2 段进度条：提取剩余距离/时间 + 估算进度百分比 + 绘制骑行/步行/驾车 D12 小图标
+        final String remainSummary = buildNavRemainSummary(all);
+        final int navPercent = estimateNavPercent(pkg, all);
+        final byte[] d12ModeIcon = drawNavModeIconPng(all);
+        spec.process = new FluidTemplateSpec.ProcessSpec(
+                2,
+                navPercent >= 95 ? 2 : 1,
+                navPercent,
+                0x33FFFFFF,
+                0xFF009DFF,
+                d12ModeIcon,
+                new String[]{remainSummary, "目的地"}
+        );
+
+        spec.setGradient(0xFF19222C, 0xFF0C1016);
         spec.legacyB1 = mainText;
         spec.legacyC1 = subText.isEmpty() ? mainText : subText;
         spec.defaultC = mainText;
@@ -620,6 +642,126 @@ final class FluidTemplateRouter {
         final int distBucket = (angle != 0 || arriving) ? navDistanceBucket(meters) : 0;
         spec.stateFingerprint = angle * 16 + (arriving ? 8 : 0) + distBucket;
         return spec;
+    }
+
+    /** 拼出进度条左下角文案（如 "剩余2km，约9分钟"）。 */
+    private static String buildNavRemainSummary(String all) {
+        final Matcher rm = REMAIN_DIST_PATTERN.matcher(all);
+        String remDist = "";
+        if (rm.find()) {
+            String unit = rm.group(2);
+            if ("公里".equals(unit) || "千米".equals(unit) || "KM".equals(unit)) {
+                unit = "km";
+            } else if ("米".equals(unit)) {
+                unit = "m";
+            }
+            remDist = "剩余" + rm.group(1) + unit;
+        }
+        final String etaMin = extractFirstGroup(ETA_MIN_PATTERN, all, "");
+        if (!remDist.isEmpty() && !etaMin.isEmpty()) {
+            return remDist + "，约" + etaMin + "分钟";
+        }
+        if (!remDist.isEmpty()) {
+            return remDist;
+        }
+        if (!etaMin.isEmpty()) {
+            return "约" + etaMin + "分钟";
+        }
+        return all.contains("骑行") ? "骑行导航中" : (all.contains("步行") ? "步行导航中" : "导航中");
+    }
+
+    /** 按同一导航会话观测到的最大剩余距离估算 2 段进度百分比（5%..100%）。 */
+    private static int estimateNavPercent(String pkg, String all) {
+        if (all.contains("已到达") || all.contains("到达目的地")) {
+            NAV_MAX_REMAIN_METERS.remove(pkg);
+            return 100;
+        }
+        final Matcher rm = REMAIN_DIST_PATTERN.matcher(all);
+        if (!rm.find()) {
+            return 10;
+        }
+        try {
+            final double val = Double.parseDouble(rm.group(1));
+            final String unit = rm.group(2);
+            final int curMeters = ("公里".equals(unit) || "千米".equals(unit) || "km".equalsIgnoreCase(unit))
+                    ? (int) Math.round(val * 1000.0)
+                    : (int) Math.round(val);
+            if (curMeters <= 0) {
+                return 98;
+            }
+            Integer maxMeters = NAV_MAX_REMAIN_METERS.get(pkg);
+            if (maxMeters == null || curMeters > maxMeters) {
+                maxMeters = curMeters;
+                NAV_MAX_REMAIN_METERS.put(pkg, maxMeters);
+                return 8;
+            }
+            if (maxMeters <= 0) {
+                return 10;
+            }
+            final int pct = (int) Math.round(8.0 + 90.0 * (maxMeters - curMeters) / maxMeters);
+            return Math.max(8, Math.min(98, pct));
+        } catch (Throwable t) {
+            return 10;
+        }
+    }
+
+    /** 绘制 48×48 透明底白色剪影：骑行自行车 / 步行小人 / 驾车轮廓（用于 D12 进度滑块图标）。 */
+    private static byte[] drawNavModeIconPng(String all) {
+        try {
+            final int size = 48;
+            final Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            final Canvas c = new Canvas(bmp);
+            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setColor(0xFFFFFFFF);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+
+            if (all.contains("骑行") || all.contains("单车")) {
+                // 简洁白色自行车剪影
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(3.2f);
+                c.drawCircle(13f, 34f, 7.5f, p);
+                c.drawCircle(35f, 34f, 7.5f, p);
+                c.drawLine(13f, 34f, 22f, 22f, p);
+                c.drawLine(22f, 22f, 32f, 22f, p);
+                c.drawLine(32f, 22f, 35f, 34f, p);
+                c.drawLine(22f, 22f, 24f, 34f, p);
+                c.drawLine(29f, 16f, 35f, 16f, p);
+                c.drawLine(32f, 22f, 31f, 16f, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(27f, 12f, 3.5f, p);
+            } else if (all.contains("步行")) {
+                // 简洁白色步行剪影
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(25f, 10f, 4.5f, p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(3.8f);
+                c.drawLine(25f, 16f, 23f, 28f, p);
+                c.drawLine(24f, 20f, 16f, 26f, p);
+                c.drawLine(24f, 20f, 33f, 25f, p);
+                c.drawLine(23f, 28f, 16f, 40f, p);
+                c.drawLine(23f, 28f, 32f, 40f, p);
+            } else {
+                // 简洁白色汽车剪影
+                p.setStyle(Paint.Style.FILL);
+                final Path car = new Path();
+                car.moveTo(10f, 24f);
+                car.lineTo(15f, 14f);
+                car.lineTo(33f, 14f);
+                car.lineTo(38f, 24f);
+                car.lineTo(42f, 25f);
+                car.lineTo(42f, 34f);
+                car.lineTo(6f, 34f);
+                car.lineTo(6f, 25f);
+                car.close();
+                c.drawPath(car, p);
+                c.drawCircle(14f, 36f, 4f, p);
+                c.drawCircle(34f, 36f, 4f, p);
+            }
+            return toPng(bmp);
+        } catch (Throwable t) {
+            return drawProgressDotPng(0xFF009DFF, "导");
+        }
     }
 
     // ------------------------------------------------------------------
@@ -910,31 +1052,68 @@ final class FluidTemplateRouter {
             final Canvas canvas = new Canvas(bmp);
             canvas.drawColor(0x00000000);
 
-            final float cx = size / 2f;
-            final float cy = size / 2f;
-            final float half = 46f;
+            final int angle = turnAngle(text);
+            final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+            stroke.setColor(0xFFFFFFFF);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(14f);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
 
-            canvas.save();
-            canvas.rotate(turnAngle(text), cx, cy);
+            final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fill.setColor(0xFFFFFFFF);
+            fill.setStyle(Paint.Style.FILL);
 
-            final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            paint.setColor(0xFFFFFFFF);
-            paint.setStyle(Paint.Style.FILL);
+            if (angle == -90 || angle == 90) {
+                // 90° 折线左转 / 右转（与原生导航 ↰ / ↱ 一致）
+                final boolean left = angle == -90;
+                final float sx = left ? 76f : 44f;
+                final float tipX = left ? 22f : 98f;
+                final float headBaseX = left ? 46f : 74f;
 
-            final float headTop = cy - half;
-            final float headBase = cy - half * 0.22f;
-            final float shaftBottom = cy + half;
-            final float headHalf = half * 0.46f;
-            final float shaftHalf = half * 0.14f;
+                final Path stem = new Path();
+                stem.moveTo(sx, 98f);
+                stem.lineTo(sx, 48f);
+                stem.quadTo(sx, 36f, left ? sx - 12f : sx + 12f, 36f);
+                stem.lineTo(headBaseX, 36f);
+                canvas.drawPath(stem, stroke);
 
-            canvas.drawRect(cx - shaftHalf, headBase, cx + shaftHalf, shaftBottom, paint);
-            final Path head = new Path();
-            head.moveTo(cx, headTop);
-            head.lineTo(cx + headHalf, headBase);
-            head.lineTo(cx - headHalf, headBase);
-            head.close();
-            canvas.drawPath(head, paint);
-            canvas.restore();
+                final Path head = new Path();
+                head.moveTo(tipX, 36f);
+                head.lineTo(headBaseX, 16f);
+                head.lineTo(headBaseX, 56f);
+                head.close();
+                canvas.drawPath(head, fill);
+            } else if (angle == 180) {
+                // 掉头 U 型箭头
+                final Path u = new Path();
+                u.moveTo(78f, 96f);
+                u.lineTo(78f, 44f);
+                u.cubicTo(78f, 18f, 40f, 18f, 40f, 44f);
+                u.lineTo(40f, 70f);
+                canvas.drawPath(u, stroke);
+
+                final Path head = new Path();
+                head.moveTo(40f, 96f);
+                head.lineTo(20f, 68f);
+                head.lineTo(60f, 68f);
+                head.close();
+                canvas.drawPath(head, fill);
+            } else {
+                // 直行 / 斜向（-45° / +45° 等）
+                final float cx = size / 2f;
+                final float cy = size / 2f;
+                canvas.save();
+                canvas.rotate(angle, cx, cy);
+                canvas.drawLine(cx, 98f, cx, 44f, stroke);
+                final Path head = new Path();
+                head.moveTo(cx, 16f);
+                head.lineTo(cx + 22f, 46f);
+                head.lineTo(cx - 22f, 46f);
+                head.close();
+                canvas.drawPath(head, fill);
+                canvas.restore();
+            }
 
             return toPng(bmp);
         } catch (Throwable t) {
