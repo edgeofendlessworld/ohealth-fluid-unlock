@@ -33,8 +33,8 @@ final class NotificationBridge {
     /** 最近一次注入的内容签名：{@code pkg|id|tag → title\u0001text}，用于丢掉完全相同的重复回调。 */
     private static final java.util.Map<String, String> LAST_SIG = new java.util.HashMap<>();
 
-    /** 我们真正注入过的卡片 key（{@code pkg|id|tag}），只对这些卡做撤销，避免误删原生卡。 */
-    private static final Set<String> INJECTED = new HashSet<>();
+    /** 我们真正注入过的卡片 key → 实际注入给 OPPO 健康的白名单包名（用于撤销，兼容智能助理代理包名映射）。 */
+    private static final java.util.Map<String, String> INJECTED_PKG = new java.util.HashMap<>();
 
     /**
      * 当前卡片的「转向节点」指纹：{@code pkg|id|tag → FluidInjector.maneuverKey(...)}。
@@ -210,8 +210,13 @@ final class NotificationBridge {
             return;
         }
 
-        // 白名单校验：不在 App 内置白名单里的包，注入也会被 sendCardData 拒掉
-        if (!FluidInjector.isWhitelisted(cl, pkg)) {
+        // 是否为小米智能助理（com.miui.personalassistant）等系统代理发出的 HyperOS 焦点通知：
+        // 在 HyperOS 上，12306 高铁、航旅航班、快递、取餐码等富焦点卡片常由智能助理代理发送，
+        // 源包名不在 OPPO 健康白名单内，需要按内容映射成对应的白名单目标包名。
+        final boolean isFocusProxy = "com.miui.personalassistant".equals(pkg)
+                && hasHyperOsFocusExtras(n.extras);
+        final boolean directlyWhitelisted = FluidInjector.isWhitelisted(cl, pkg);
+        if (!directlyWhitelisted && !isFocusProxy) {
             return;
         }
 
@@ -219,11 +224,20 @@ final class NotificationBridge {
         final String title = text[0].isEmpty() ? pkg : text[0];
         final String body = text[1];
 
+        final String targetPkg = directlyWhitelisted
+                ? pkg
+                : mapFocusProxyToWhitelistedPkg(cl, title, body);
+        if (targetPkg == null) {
+            return;
+        }
+
         if (isDuplicate(sbn, title, body)) {
             return;
         }
 
-        Log.i(TAG, "[BRIDGE] whitelisted notification: pkg=" + pkg + ", id=" + sbn.getId()
+        Log.i(TAG, "[BRIDGE] whitelisted notification: srcPkg=" + pkg
+                + (targetPkg.equals(pkg) ? "" : " -> targetPkg=" + targetPkg)
+                + ", id=" + sbn.getId()
                 + ", title=" + title + ", text=" + body);
         // 方向词/距离到底藏在哪个 extras 键里，靠这行日志判断（12 条上限，已截断）
         Log.i(TAG, "[BRIDGE] raw: " + FluidInjector.describeRawExtras(sbn));
@@ -232,7 +246,7 @@ final class NotificationBridge {
         //   1) 卡片首次出现 → 震；
         //   2) 关键节点变化（导航转向 / 外卖阶段推进 / 司机到达 / 取餐码变化 / 即将到站 / 检票口变化）→ 震；
         //   其余仅距离/剩余时间跳变的刷新一律静默更新。
-        final FluidTemplateSpec spec = FluidInjector.buildSpec(pkg, title, body, sbn);
+        final FluidTemplateSpec spec = FluidInjector.buildSpec(targetPkg, title, body, sbn);
         final String key = keyOf(sbn);
         final boolean first = !isInjected(sbn);
         final int maneuver = spec.stateFingerprint;
@@ -244,9 +258,9 @@ final class NotificationBridge {
         final int notifyLevel = (first || turnNode) ? 1 : 0;
 
         // 卡片 id 沿用源通知 id：更新才是替换同一张卡，撤销也才找得到它
-        if (FluidInjector.inject(cl, pkg, title, body, spec, sbn.getId(), notifyLevel)) {
-            synchronized (INJECTED) {
-                INJECTED.add(key);
+        if (FluidInjector.inject(cl, targetPkg, title, body, spec, sbn.getId(), notifyLevel)) {
+            synchronized (INJECTED_PKG) {
+                INJECTED_PKG.put(key, targetPkg);
             }
             Log.i(TAG, "[BRIDGE] scene=" + spec.sceneName + ", type=" + spec.keyTypes
                     + ", vibrate=" + (notifyLevel == 1)
@@ -254,9 +268,63 @@ final class NotificationBridge {
         }
     }
 
+    private static boolean hasHyperOsFocusExtras(Bundle extras) {
+        if (extras == null) {
+            return false;
+        }
+        if (extras.containsKey("miui.focus.param")
+                || extras.containsKey("miui.focus.param.custom")
+                || extras.containsKey("miui.focus.ticker")) {
+            return true;
+        }
+        for (String rvKey : HyperOsFocusParser.FOCUS_RV_KEYS) {
+            if (extras.getParcelable(rvKey) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 把小米智能助理（{@code com.miui.personalassistant}）代理发出的焦点通知
+     * 映射为 OPPO 健康白名单中对应的目标包名（如 12306 / 航旅纵横 / 快递 / 取单码）。
+     */
+    private static String mapFocusProxyToWhitelistedPkg(ClassLoader cl, String title, String body) {
+        final String all = (title == null ? "" : title) + " " + (body == null ? "" : body);
+        final String candidate;
+        if (all.contains("12306") || all.contains("铁路") || all.contains("检票口")
+                || all.contains("车厢") || all.contains("高铁") || all.contains("动车")
+                || all.contains("火车") || all.contains("乘车码")) {
+            candidate = "com.MobileTicket";
+        } else if (all.contains("航班") || all.contains("登机口") || all.contains("航站楼")
+                || all.contains("值机") || all.contains("起飞") || all.contains("航旅")) {
+            candidate = "com.umetrip.android.msky.app";
+        } else if (!FluidTemplateRouter.extractPickupCode(all).isEmpty()
+                || all.contains("取餐") || all.contains("取单")) {
+            candidate = "com.heytap.health:pickup";
+        } else if (all.contains("快递") || all.contains("驿站") || all.contains("派送")
+                || all.contains("揽收") || all.contains("签收") || all.contains("菜鸟")) {
+            candidate = "com.heytap.health:express";
+        } else if (all.contains("饿了么")) {
+            candidate = "me.ele";
+        } else if (all.contains("美团") || all.contains("外卖") || all.contains("骑手")) {
+            candidate = "com.sankuai.meituan.takeoutnew";
+        } else if (all.contains("滴滴") || all.contains("网约车") || all.contains("快车")
+                || all.contains("专车") || all.contains("接驾")) {
+            candidate = "com.sdu.didi.psnger";
+        } else if (all.contains("电影") || all.contains("影院")) {
+            candidate = "com.taobao.movie.android";
+        } else if (all.contains("演出") || all.contains("演唱会") || all.contains("大麦")) {
+            candidate = "cn.damai";
+        } else {
+            candidate = "com.MobileTicket";
+        }
+        return FluidInjector.isWhitelisted(cl, candidate) ? candidate : "com.MobileTicket";
+    }
+
     private static boolean isInjected(StatusBarNotification sbn) {
-        synchronized (INJECTED) {
-            return INJECTED.contains(keyOf(sbn));
+        synchronized (INJECTED_PKG) {
+            return INJECTED_PKG.containsKey(keyOf(sbn));
         }
     }
 
@@ -267,9 +335,9 @@ final class NotificationBridge {
             return;
         }
         final String key = keyOf(sbn);
-        final boolean ours;
-        synchronized (INJECTED) {
-            ours = INJECTED.remove(key);
+        final String targetPkg;
+        synchronized (INJECTED_PKG) {
+            targetPkg = INJECTED_PKG.remove(key);
         }
         synchronized (LAST_SIG) {
             LAST_SIG.remove(key);
@@ -277,11 +345,12 @@ final class NotificationBridge {
         synchronized (MANEUVER) {
             MANEUVER.remove(key);
         }
-        if (!ours) {
+        if (targetPkg == null) {
             return;
         }
-        Log.i(TAG, "[BRIDGE] notification removed: pkg=" + pkg + ", id=" + sbn.getId());
-        FluidInjector.remove(cl, pkg, sbn.getId());
+        Log.i(TAG, "[BRIDGE] notification removed: srcPkg=" + pkg + " -> targetPkg=" + targetPkg
+                + ", id=" + sbn.getId());
+        FluidInjector.remove(cl, targetPkg, sbn.getId());
     }
 
     private static String keyOf(StatusBarNotification sbn) {
