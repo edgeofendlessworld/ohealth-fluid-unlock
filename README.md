@@ -218,17 +218,17 @@ gradle assembleRelease
   2. **`BG_COLOR` / `F_COLOR` 格式**：`jg0.f#f` 使用 `Integer.parseInt(String)` 解析，必须传**十进制有符号 ARGB 整数字符串**（如 `"-12032"`），传 `"#RRGGBB"` 会抛 `NumberFormatException` 导致进度条消失。
   3. **`KEY_TYPES` 前缀校验**：`jg0.f#f` 只放行包含 `center:` 或 `custom:` 的值，否则重置为 `center:common`，因此取码模板必须写 `center:access-code`。
   4. **`access-code` 槽位**：手表 `Le6/b0#d` 读取的是 `C1`（主取码）、`C2`（副文）、`B1`（标题）、`D20`（图标），并非 `B4`。
+- **已接入小米 HyperOS 焦点通知桥接（`HyperOsFocusParser.java`）**：
+  - 最高优先级解析 `miui.focus.param`（`param_v2` / `param_island` / `progressInfo` / `multiProgressInfo` / `highlightInfo` / `baseInfo`）与 `miui.focus.pics`（`Icon`/`Bitmap`）；
+  - 直接提取精确实时进度（`0..100`）、官方转向箭头图与骑行/步行/汽车/骑手进度滑块图标（`D12`）、超级岛短文案（桌面指示窗 `B`）；
+  - 导航仅在收到真实焦点进度时启用 2 段进度条（避免无数据时进度条不动），外卖/快递（3 段）与打车/骑行（2 段）优先使用焦点通知真实进度百分比；
+  - `NotificationBridge.isDuplicate` 已将 `miui.focus.param` 纳入签名，确保文案不变但进度推进时持续刷新。
 - **已接入 `RemoteViews` 提取与 100m/30m/5m 导航震动**：
-  - `FluidInjector.extractText()` 会优先展开通知的 `bigContentView`/`contentView` 提取真实文案和 `ImageView` 位图；
+  - 非焦点通知时，`FluidInjector.extractText()` 会展开通知的 `bigContentView`/`contentView` 提取真实文案和 `ImageView` 位图；
   - 导航在转向变化及剩余距离跨入 `≤100m` / `≤30m` / `≤5m` 时各震一次。
 
-### 2. 当前瓶颈与待办（下一步重点）
-- **核心瓶颈：普通 Android 通知缺少实时结构化数据**。
-  - 在非 ColorOS 手机上，第三方 App（尤其是百度地图骑行/步行导航）检测不到潘塔纳尔服务，退化为精简通知（甚至只给 `"正在骑行导航"` 占位文案，不给总距离/剩余公里数/进度百分比）。
-  - 曾尝试给导航套用原生样式的 2 段进度条（`ALL_STEPS=2` + 骑行/步行/驾车 `D12` 剪影 + 底部 `剩余Xkm / 目的地`，见历史提交 `b7f6004`），因通知缺总距离/剩余距离导致进度条不会随行程推进，已按用户要求在 `bdf1405` 回退为 `FluidExpandTemplate3` 双行大字导航卡。
-- **后续突破方向（二选一）**：
-  1. **路线 A（推荐，零额外作用域）—— 解析宿主 ROM 的焦点通知 / 灵动岛 `extras`**：若手机为小米 HyperOS（`miui.focus.param` / `miui.focus.pics`）、vivo OriginOS、荣耀 MagicOS、魅族 Flyme 或 Android 16，第三方 App 已把精确进度、剩余距离/时间、转向图写进通知 `extras`，直接在 `NotificationBridge`/`FluidInjector` 里解析即可驱动所有进度条与原生模板。
-  2. **路线 B（全机型通用）—— 扩展模块作用域 Hook 目标 App**：直接 Hook 百度地图/高德/美团/滴滴内部状态回调（或欺骗其潘塔纳尔环境检测），将真实结构化数据通过 `ExternalFluidCloudInjector` 喂给 OPPO 健康。
+### 2. 后续可继续精调项
+- 实测各主流 App 在 HyperOS 下的 `[FOCUS]` 日志（百度地图、高德、美团、饿了么、滴滴、12306、航旅纵横），针对个别 App 特有的 `param_v2` / `param_island` 嵌套字段做微调。
 
 ---
 

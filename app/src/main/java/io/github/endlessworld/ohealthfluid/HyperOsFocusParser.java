@@ -1,0 +1,350 @@
+package io.github.endlessworld.ohealthfluid;
+
+import android.app.Notification;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
+import android.os.Bundle;
+import android.service.notification.StatusBarNotification;
+import android.util.Log;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+
+/**
+ * 小米澎湃 OS（HyperOS）焦点通知（{@code miui.focus.param} + {@code miui.focus.pics}）解析器。
+ *
+ * <p>在小米 HyperOS 手机上，百度地图、高德地图、美团、饿了么、滴滴、12306、航旅纵横、
+ * 菜鸟、瑞幸等主流应用都会把完整的实时结构化数据（精确进度百分比、转向/骑手/车辆图标、
+ * 剩余距离与时间、车牌/取餐码高亮、超级岛短文案）直接写进通知的 {@code extras}：
+ * <ul>
+ *   <li>{@code miui.focus.param}：JSON 字符串（v2 结构位于 {@code param_v2}，兼顾 v1 扁平字段）</li>
+ *   <li>{@code miui.focus.pics}：子 {@code Bundle}，按 key 存放 {@link Icon} / {@link Bitmap}</li>
+ * </ul>
+ *
+ * <p>本类把这份官方焦点通知数据无损提取为 {@link FocusData}，直接驱动手表端的原生流体云模板
+ * （包括真实推进的 2/3 段进度条与官方转向/骑手图标），无需额外 Hook 第三方应用。
+ */
+final class HyperOsFocusParser {
+
+    private static final String TAG = "OHealthFluidUnlock";
+
+    private static final String KEY_FOCUS_PARAM = "miui.focus.param";
+    private static final String KEY_FOCUS_PICS = "miui.focus.pics";
+
+    private HyperOsFocusParser() {
+    }
+
+    static final class FocusData {
+        /** 主标题（如 "23米后左转" / "骑手配送中" / "京A·D12345"）。 */
+        String title = "";
+        /** 主正文（如 "到马路斜对面" / "预计12:35送达"）。 */
+        String content = "";
+        /** 补充副文（如 "剩余2km，约9分钟"）。 */
+        String subContent = "";
+        /** 高亮主文本（如取餐码 / 车牌 / 剩余分钟）。 */
+        String highlightTitle = "";
+        /** 高亮副文本。 */
+        String highlightContent = "";
+        /** 超级岛 / ticker 短文案（适合直接放手表桌面指示窗 B 槽位）。 */
+        String islandText = "";
+        /** 焦点通知原生进度百分比（0..100）；-1 表示本条通知不带进度条。 */
+        int progress = -1;
+        /** 多段进度节点数（2 / 3 / 4）；0 表示未指定。 */
+        int progressPoints = 0;
+        /** 进度条主题色 ARGB；0 表示未指定。 */
+        int progressColor = 0;
+        /** 焦点通知主图 PNG（转向箭头 / 商家或应用图标）。 */
+        byte[] mainIconPng;
+        /** 焦点通知进度条滑块图 PNG（骑行/步行/汽车/骑手官方图标，对应手表 D12）。 */
+        byte[] progressIconPng;
+
+        boolean hasText() {
+            return !title.isEmpty() || !content.isEmpty() || !highlightTitle.isEmpty();
+        }
+
+        boolean hasProgress() {
+            return progress >= 0;
+        }
+    }
+
+    /**
+     * 尝试从 {@link StatusBarNotification} 解析 HyperOS 焦点通知。
+     * 若不是焦点通知或解析失败则返回 {@code null}。
+     */
+    static FocusData parse(StatusBarNotification sbn, Context ctx) {
+        if (sbn == null || sbn.getNotification() == null) {
+            return null;
+        }
+        final Bundle extras = sbn.getNotification().extras;
+        if (extras == null) {
+            return null;
+        }
+        final String rawJson = extras.getString(KEY_FOCUS_PARAM);
+        if (rawJson == null || rawJson.trim().isEmpty()) {
+            return null;
+        }
+
+        try {
+            final JSONObject root = new JSONObject(rawJson);
+            final Bundle pics = extras.getBundle(KEY_FOCUS_PICS);
+            final FocusData data = new FocusData();
+
+            // 优先解析 param_v2（HyperOS 1/2/3 主流协议），再回退 root 顶层（v1 协议）
+            final JSONObject v2 = root.optJSONObject("param_v2");
+            final JSONObject src = v2 != null ? v2 : root;
+
+            // 1) baseInfo / chatInfo / animTextInfo / coverInfo
+            final JSONObject baseInfo = src.optJSONObject("baseInfo");
+            if (baseInfo != null) {
+                data.title = firstNonEmpty(data.title, baseInfo.optString("title"));
+                data.content = firstNonEmpty(data.content, baseInfo.optString("content"));
+                data.subContent = firstNonEmpty(data.subContent, baseInfo.optString("subContent"));
+            }
+            final JSONObject chatInfo = src.optJSONObject("chatInfo");
+            if (chatInfo != null) {
+                data.title = firstNonEmpty(data.title, chatInfo.optString("title"));
+                data.content = firstNonEmpty(data.content, chatInfo.optString("content"));
+            }
+            final JSONObject animTextInfo = src.optJSONObject("animTextInfo");
+            if (animTextInfo != null) {
+                data.title = firstNonEmpty(data.title, animTextInfo.optString("title"));
+                data.content = firstNonEmpty(data.content, animTextInfo.optString("content"));
+            }
+            final JSONObject coverInfo = src.optJSONObject("coverInfo");
+            if (coverInfo != null) {
+                data.title = firstNonEmpty(data.title, coverInfo.optString("title"));
+                data.content = firstNonEmpty(data.content, coverInfo.optString("content"));
+            }
+            final JSONObject hintInfo = src.optJSONObject("hintInfo");
+            if (hintInfo != null) {
+                data.subContent = firstNonEmpty(data.subContent,
+                        joinNonEmpty(" ", hintInfo.optString("title"), hintInfo.optString("content")));
+            }
+
+            // 2) highlightInfo / highlightInfoV3（常见于导航主转向、车牌、取餐码、剩余时间）
+            final JSONObject hl = src.optJSONObject("highlightInfo");
+            if (hl != null) {
+                data.highlightTitle = firstNonEmpty(hl.optString("title"), hl.optString("highLightText"));
+                data.highlightContent = firstNonEmpty(hl.optString("content"), hl.optString("subContent"));
+            }
+            final JSONObject hl3 = src.optJSONObject("highlightInfoV3");
+            if (hl3 != null) {
+                data.highlightTitle = firstNonEmpty(data.highlightTitle, hl3.optString("primaryText"));
+                data.highlightContent = firstNonEmpty(data.highlightContent, hl3.optString("secondaryText"));
+            }
+
+            // 3) 顶层 v1 兜底字段
+            data.title = firstNonEmpty(data.title, src.optString("title"), root.optString("title"));
+            data.content = firstNonEmpty(data.content, src.optString("content"), root.optString("content"));
+            data.subContent = firstNonEmpty(data.subContent, src.optString("subTitle"), root.optString("subTitle"));
+
+            // 若 baseInfo 没有标题但 highlightInfo 有，则提升为主标题
+            if (data.title.isEmpty() && !data.highlightTitle.isEmpty()) {
+                data.title = data.highlightTitle;
+            }
+            if (data.content.isEmpty() && !data.highlightContent.isEmpty()) {
+                data.content = data.highlightContent;
+            }
+
+            // 4) progressInfo / multiProgressInfo（真实进度百分比 + 滑块图标 + 主题色）
+            String progressPicKey = "";
+            final JSONObject multiProg = src.optJSONObject("multiProgressInfo");
+            if (multiProg != null) {
+                if (multiProg.has("progress")) {
+                    data.progress = clampPercent(multiProg.optInt("progress", -1));
+                }
+                data.progressPoints = multiProg.optInt("points", 0);
+                data.progressColor = parseColorSafe(multiProg.optString("color"));
+                progressPicKey = firstNonEmpty(multiProg.optString("picForward"),
+                        multiProg.optString("picMiddle"));
+            }
+            final JSONObject prog = src.optJSONObject("progressInfo");
+            if (prog != null) {
+                if (data.progress < 0 && prog.has("progress")) {
+                    data.progress = clampPercent(prog.optInt("progress", -1));
+                }
+                if (data.progressColor == 0) {
+                    data.progressColor = parseColorSafe(firstNonEmpty(
+                            prog.optString("colorProgress"), prog.optString("colorProgressEnd")));
+                }
+                if (progressPicKey.isEmpty()) {
+                    progressPicKey = firstNonEmpty(prog.optString("picForward"), prog.optString("picEnd"));
+                }
+            }
+            // v1 扁平 progress 或标准 Notification.EXTRA_PROGRESS 兜底
+            if (data.progress < 0 && src.has("progress")) {
+                data.progress = clampPercent(src.optInt("progress", -1));
+            }
+            if (data.progress < 0 && extras.containsKey(Notification.EXTRA_PROGRESS)
+                    && extras.containsKey(Notification.EXTRA_PROGRESS_MAX)) {
+                final int max = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0);
+                final int cur = extras.getInt(Notification.EXTRA_PROGRESS, -1);
+                if (max > 0 && cur >= 0) {
+                    data.progress = clampPercent((int) Math.round(cur * 100.0 / max));
+                }
+            }
+
+            // 5) param_island（HyperOS 2/3 超级岛）与 ticker（提炼桌面指示窗短文案）
+            String islandPicKey = "";
+            final JSONObject island = src.optJSONObject("param_island");
+            if (island != null) {
+                final JSONObject big = island.optJSONObject("bigIslandArea");
+                if (big != null) {
+                    final JSONObject right = big.optJSONObject("imageTextInfoRight");
+                    final JSONObject left = big.optJSONObject("imageTextInfoLeft");
+                    final JSONObject digit = big.optJSONObject("fixedWidthDigitInfo");
+                    if (right != null) {
+                        final JSONObject ti = right.optJSONObject("textInfo");
+                        if (ti != null) {
+                            data.islandText = firstNonEmpty(ti.optString("title"), ti.optString("content"));
+                        }
+                    }
+                    if (data.islandText.isEmpty() && digit != null) {
+                        data.islandText = firstNonEmpty(digit.optString("digit"), digit.optString("content"));
+                    }
+                    if (left != null) {
+                        final JSONObject ti = left.optJSONObject("textInfo");
+                        if (ti != null && data.islandText.isEmpty()) {
+                            data.islandText = firstNonEmpty(ti.optString("title"), ti.optString("content"));
+                        }
+                        final JSONObject pi = left.optJSONObject("picInfo");
+                        if (pi != null) {
+                            islandPicKey = firstNonEmpty(pi.optString("pic"));
+                        }
+                    }
+                }
+            }
+            if (data.islandText.isEmpty()) {
+                data.islandText = firstNonEmpty(src.optString("ticker"), root.optString("ticker"));
+            }
+
+            // 6) 从 miui.focus.pics 提取官方主图标（转向箭头等）与进度条滑块图标（骑行/骑手/车辆）
+            String mainPicKey = "";
+            final JSONObject picInfo = src.optJSONObject("picInfo");
+            if (picInfo != null) {
+                mainPicKey = firstNonEmpty(picInfo.optString("pic"));
+            }
+            if (mainPicKey.isEmpty() && hl != null) {
+                mainPicKey = firstNonEmpty(hl.optString("picFunction"));
+            }
+            if (mainPicKey.isEmpty() && chatInfo != null) {
+                mainPicKey = firstNonEmpty(chatInfo.optString("picProfile"));
+            }
+            if (mainPicKey.isEmpty() && coverInfo != null) {
+                mainPicKey = firstNonEmpty(coverInfo.optString("picCover"));
+            }
+            if (mainPicKey.isEmpty()) {
+                mainPicKey = firstNonEmpty(islandPicKey, src.optString("tickerPic"),
+                        src.optString("pic"), root.optString("pic"));
+            }
+
+            if (pics != null) {
+                data.mainIconPng = extractPicPng(pics, mainPicKey, ctx);
+                data.progressIconPng = extractPicPng(pics, progressPicKey, ctx);
+            }
+
+            Log.i(TAG, "[FOCUS] pkg=" + sbn.getPackageName()
+                    + ", title=" + data.title
+                    + ", content=" + data.content
+                    + ", sub=" + data.subContent
+                    + ", hl=" + data.highlightTitle + "/" + data.highlightContent
+                    + ", progress=" + data.progress + " (pts=" + data.progressPoints + ")"
+                    + ", island=" + data.islandText
+                    + ", mainPic=" + (data.mainIconPng != null ? data.mainIconPng.length + "B" : "none")
+                    + ", progPic=" + (data.progressIconPng != null ? data.progressIconPng.length + "B" : "none"));
+
+            return (data.hasText() || data.hasProgress() || data.mainIconPng != null) ? data : null;
+        } catch (Throwable t) {
+            Log.w(TAG, "[FOCUS] parse failed for " + sbn.getPackageName() + ": " + t.getMessage());
+            return null;
+        }
+    }
+
+    private static byte[] extractPicPng(Bundle pics, String key, Context ctx) {
+        if (pics == null || key == null || key.isEmpty()) {
+            return null;
+        }
+        try {
+            final Object obj = pics.get(key);
+            if (obj == null) {
+                return null;
+            }
+            Bitmap bmp = null;
+            if (obj instanceof Bitmap) {
+                bmp = (Bitmap) obj;
+            } else if (obj instanceof Icon && ctx != null) {
+                final Drawable d = ((Icon) obj).loadDrawable(ctx);
+                if (d != null) {
+                    bmp = drawableToBitmap(d);
+                }
+            }
+            if (bmp == null || bmp.isRecycled()) {
+                return null;
+            }
+            final ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+            return out.toByteArray();
+        } catch (Throwable t) {
+            Log.d(TAG, "[FOCUS] pic extract failed key=" + key + ": " + t.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private static Bitmap drawableToBitmap(Drawable d) {
+        if (d instanceof BitmapDrawable) {
+            return ((BitmapDrawable) d).getBitmap();
+        }
+        final int w = Math.max(1, d.getIntrinsicWidth());
+        final int h = Math.max(1, d.getIntrinsicHeight());
+        final Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        final Canvas c = new Canvas(bmp);
+        d.setBounds(0, 0, w, h);
+        d.draw(c);
+        return bmp;
+    }
+
+    private static int clampPercent(int p) {
+        if (p < 0) {
+            return -1;
+        }
+        return Math.min(100, p);
+    }
+
+    private static int parseColorSafe(String s) {
+        if (s == null || s.trim().isEmpty()) {
+            return 0;
+        }
+        try {
+            return Color.parseColor(s.trim());
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static String firstNonEmpty(String... vals) {
+        for (String v : vals) {
+            if (v != null && !v.trim().isEmpty()) {
+                return v.trim();
+            }
+        }
+        return "";
+    }
+
+    private static String joinNonEmpty(String sep, String a, String b) {
+        final String sa = a == null ? "" : a.trim();
+        final String sb = b == null ? "" : b.trim();
+        if (sa.isEmpty()) {
+            return sb;
+        }
+        if (sb.isEmpty() || sb.equals(sa)) {
+            return sa;
+        }
+        return sa + sep + sb;
+    }
+}

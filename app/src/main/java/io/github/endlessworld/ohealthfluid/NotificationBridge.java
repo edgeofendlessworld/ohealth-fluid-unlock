@@ -297,7 +297,10 @@ final class NotificationBridge {
      */
     private static boolean isDuplicate(StatusBarNotification sbn, String title, String body) {
         final String key = keyOf(sbn);
-        final String sig = title + '\u0001' + body;
+        // 把 HyperOS 焦点通知 JSON 一并纳入去重签名：文案不变但进度百分比在推进时，必须放行刷新！
+        final Bundle extras = sbn.getNotification() != null ? sbn.getNotification().extras : null;
+        final String focusRaw = extras != null ? extras.getString("miui.focus.param") : null;
+        final String sig = title + '\u0001' + body + '\u0001' + (focusRaw == null ? "" : focusRaw.hashCode());
         synchronized (LAST_SIG) {
             if (sig.equals(LAST_SIG.get(key))) {
                 return true;

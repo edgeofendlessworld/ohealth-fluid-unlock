@@ -85,11 +85,17 @@ final class FluidTemplateRouter {
      * 按包名 + 通知文案路由到最佳手表原生流体云模板。
      */
     static FluidTemplateSpec route(String pkg, String title, String body, byte[] appIcon) {
-        return route(pkg, title, body, appIcon, null);
+        return route(pkg, title, body, appIcon, null, null);
     }
 
     static FluidTemplateSpec route(String pkg, String title, String body,
                                    byte[] appIcon, byte[] notifIcon) {
+        return route(pkg, title, body, appIcon, notifIcon, null);
+    }
+
+    static FluidTemplateSpec route(String pkg, String title, String body,
+                                   byte[] appIcon, byte[] notifIcon,
+                                   HyperOsFocusParser.FocusData focus) {
         final String safeTitle = title == null ? "" : title.trim();
         final String safeBody = body == null ? "" : body.trim();
         final String all = safeTitle + " " + safeBody;
@@ -113,17 +119,17 @@ final class FluidTemplateRouter {
         // 4) 打车 / 骑行（2 段进度条；地图 App 自身的骑行导航走导航模板，不抢走）
         if (isRideHailingApp(pkg) || (!isMapApp(pkg) && looksLikeRideHailing(all))
                 || (isMapApp(pkg) && PLATE_PATTERN.matcher(all).find())) {
-            return buildRideHailing(pkg, safeTitle, safeBody, appIcon);
+            return buildRideHailing(pkg, safeTitle, safeBody, appIcon, focus);
         }
 
         // 5) 外卖 / 快递（3 段进度条）
         if (isDeliveryOrExpressApp(pkg) || looksLikeDeliveryOrExpress(all)) {
-            return buildDeliveryOrExpress(pkg, safeTitle, safeBody, appIcon);
+            return buildDeliveryOrExpress(pkg, safeTitle, safeBody, appIcon, focus);
         }
 
         // 6) 地图导航（百度地图 / 高德地图）
         if (isMapApp(pkg)) {
-            return buildNavigation(pkg, safeTitle, safeBody, appIcon, notifIcon);
+            return buildNavigation(pkg, safeTitle, safeBody, appIcon, notifIcon, focus);
         }
 
         // 7) 通用白名单卡片兜底
@@ -379,7 +385,8 @@ final class FluidTemplateRouter {
     // ------------------------------------------------------------------
 
     private static FluidTemplateSpec buildDeliveryOrExpress(String pkg, String title, String body,
-                                                            byte[] appIcon) {
+                                                            byte[] appIcon,
+                                                            HyperOsFocusParser.FocusData focus) {
         final String all = title + " " + body;
         final boolean isExpress = "com.heytap.health:express".equals(pkg)
                 || "com.taobao.taobao".equals(pkg)
@@ -458,16 +465,27 @@ final class FluidTemplateRouter {
         spec.addText("C1", subText, 0xCCFFFFFF, 0);
         spec.addText("C2", subText, 0xCCFFFFFF, 0);
 
-        // 3 段进度条 + D12 进度节点图标（BG_COLOR / F_COLOR 传 ARGB int，由 FluidInjector 转为十进制字符串）
-        final byte[] d12 = drawProgressDotPng(accentColor, isExpress ? "箱" : "骑");
+        // 3 段进度条 + D12 进度节点图标：若 HyperOS 焦点通知提供了实时进度与滑块图标则优先使用
+        final int effPercent = (focus != null && focus.hasProgress()) ? focus.progress : percent;
+        final int effStep = (focus != null && focus.hasProgress())
+                ? (effPercent >= 80 ? 3 : (effPercent >= 35 ? 2 : 1))
+                : step;
+        final int effColor = (focus != null && focus.progressColor != 0)
+                ? focus.progressColor : accentColor;
+        final byte[] d12 = (focus != null && focus.progressIconPng != null)
+                ? focus.progressIconPng
+                : drawProgressDotPng(effColor, isExpress ? "箱" : "骑");
         spec.process = new FluidTemplateSpec.ProcessSpec(
-                3, step, percent, 0x33FFFFFF, accentColor, d12, nodes);
+                3, effStep, effPercent, 0x33FFFFFF, effColor, d12, nodes);
 
+        final String focusIsland = focus != null ? focus.islandText : "";
         spec.indicatorText = !etaMin.isEmpty() ? (etaMin + "分")
-                : (!dist.isEmpty() ? dist : stageTag);
-        spec.addText("B", spec.indicatorText, accentColor, 0);
+                : (!dist.isEmpty() ? dist
+                : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 6) : stageTag));
+        spec.addText("B", spec.indicatorText, effColor, 0);
 
-        final byte[] icon = appIcon != null ? appIcon : drawBadgePng(isExpress ? "递" : "餐", accentColor, 120);
+        final byte[] icon = (focus != null && focus.mainIconPng != null) ? focus.mainIconPng
+                : (appIcon != null ? appIcon : drawBadgePng(isExpress ? "递" : "餐", effColor, 120));
         spec.addImage("D1", icon, false);
         spec.addImage("A1", icon, false);
 
@@ -484,7 +502,8 @@ final class FluidTemplateRouter {
     // ------------------------------------------------------------------
 
     private static FluidTemplateSpec buildRideHailing(String pkg, String title, String body,
-                                                      byte[] appIcon) {
+                                                      byte[] appIcon,
+                                                      HyperOsFocusParser.FocusData focus) {
         final String all = title + " " + body;
         final boolean isBike = "com.jingyao.easybike".equals(pkg)
                 || all.contains("单车") || all.contains("助力车") || all.contains("骑行");
@@ -544,15 +563,26 @@ final class FluidTemplateRouter {
         spec.addText("C1", subText, 0xCCFFFFFF, 0);
         spec.addText("C2", subText, 0xCCFFFFFF, 0);
 
-        final byte[] d12 = drawProgressDotPng(accentColor, isBike ? "车" : "驾");
+        final int effPercent = (focus != null && focus.hasProgress()) ? focus.progress : percent;
+        final int effStep = (focus != null && focus.hasProgress())
+                ? (effPercent >= 90 ? 2 : 1) : step;
+        final int effColor = (focus != null && focus.progressColor != 0)
+                ? focus.progressColor : accentColor;
+        final byte[] d12 = (focus != null && focus.progressIconPng != null)
+                ? focus.progressIconPng
+                : drawProgressDotPng(effColor, isBike ? "车" : "驾");
         spec.process = new FluidTemplateSpec.ProcessSpec(
-                2, step, percent, 0x33FFFFFF, accentColor, d12, null);
+                2, effStep, effPercent, 0x33FFFFFF, effColor, d12, null);
 
+        final String focusIsland = focus != null ? focus.islandText : "";
         spec.indicatorText = !etaMin.isEmpty() ? (etaMin + "分")
-                : (!dist.isEmpty() ? dist : (!plate.isEmpty() ? shortSummary(plate, 7) : stageTag));
-        spec.addText("B", spec.indicatorText, accentColor, 0);
+                : (!dist.isEmpty() ? dist
+                : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 7)
+                : (!plate.isEmpty() ? shortSummary(plate, 7) : stageTag)));
+        spec.addText("B", spec.indicatorText, effColor, 0);
 
-        final byte[] icon = appIcon != null ? appIcon : drawBadgePng(isBike ? "骑" : "车", accentColor, 120);
+        final byte[] icon = (focus != null && focus.mainIconPng != null) ? focus.mainIconPng
+                : (appIcon != null ? appIcon : drawBadgePng(isBike ? "骑" : "车", effColor, 120));
         spec.addImage("D1", icon, false);
         spec.addImage("A1", icon, false);
 
@@ -569,16 +599,18 @@ final class FluidTemplateRouter {
     // ------------------------------------------------------------------
 
     private static FluidTemplateSpec buildNavigation(String pkg, String title, String body,
-                                                     byte[] appIcon, byte[] notifIcon) {
-        // 必须用 center:common（不能用 center:compat！compat 会被手表降级成单行文字卡）。
-        // center:common 且无进度条时，手表 FluidDetailsView 会走 FluidExpandTemplate3（Lf2/d;->G），
-        // 渲染为「左侧大图标 + 42sp 大号主标题 (B1) + 副标题 (C2/C1)」的原生导航卡片样式。
+                                                     byte[] appIcon, byte[] notifIcon,
+                                                     HyperOsFocusParser.FocusData focus) {
+        // 必须用 center:common：
+        // - 当 HyperOS 焦点通知提供真实实时进度（focus.hasProgress()）时，启用 2 段进度条（FluidExpandTemplate1），
+        //   复现原生导航「左上转向图 + 右上主副文案 + 中间实时进度条与骑行/驾车图标 + 底部剩余距离/目的地」；
+        // - 当通知不带真实进度时，不构造假进度条，保持清爽的 FluidExpandTemplate3 双行大字导航卡。
         final FluidTemplateSpec spec = new FluidTemplateSpec("navigation", "center:common");
         final String all = title + " " + body;
 
         // 清理冗余占位副文（如 title="正在骑行导航", body="百度地图 正在骑行导航"）
         final String mainText = title.isEmpty() ? "导航中" : title;
-        String subText = body;
+        String subText = (focus != null && !focus.content.isEmpty()) ? focus.content : body;
         if (!subText.isEmpty() && subText.contains(mainText)) {
             final String stripped = subText.replace(mainText, "")
                     .replace("百度地图", "").replace("高德地图", "").trim();
@@ -595,12 +627,15 @@ final class FluidTemplateRouter {
 
         final String dist = distanceText(title, body);
         final String turn = turnLabel(all);
-        spec.indicatorText = !dist.isEmpty() ? dist : (!turn.isEmpty() ? turn : shortSummary(mainText, 6));
+        final String focusIsland = focus != null ? focus.islandText : "";
+        spec.indicatorText = !dist.isEmpty() ? dist
+                : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 7)
+                : (!turn.isEmpty() ? turn : shortSummary(mainText, 6)));
         if (!spec.indicatorText.isEmpty()) {
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         }
 
-        // 优先用地图通知自带的原生转向箭头图（RemoteViews ImageView / largeIcon），取不到再自绘箭头
+        // 优先用 HyperOS 焦点通知 / RemoteViews 自带的原生转向箭头图，取不到再自绘箭头
         final byte[] arrow = notifIcon != null ? notifIcon : turnArrowPng(all);
         final byte[] shared = arrow != null ? arrow : appIcon;
         if (shared != null) {
@@ -608,7 +643,29 @@ final class FluidTemplateRouter {
             spec.addImage("A1", shared, false);
         }
 
-        spec.setGradient(0xFF0A2A36, 0xFF051318);
+        // 仅在 HyperOS 焦点通知确实提供实时进度时启用 2 段进度条（避免无数据时进度条不动）
+        if (focus != null && focus.hasProgress()) {
+            final int progColor = focus.progressColor != 0 ? focus.progressColor : 0xFF009DFF;
+            final String leftLabel = !focus.subContent.isEmpty() ? focus.subContent
+                    : (!focus.highlightContent.isEmpty() ? focus.highlightContent
+                    : (!subText.isEmpty() ? shortSummary(subText, 14) : "导航中"));
+            final byte[] d12 = focus.progressIconPng != null
+                    ? focus.progressIconPng
+                    : drawProgressDotPng(progColor, all.contains("骑行") ? "骑" : (all.contains("步行") ? "步" : "导"));
+            spec.process = new FluidTemplateSpec.ProcessSpec(
+                    2,
+                    focus.progress >= 95 ? 2 : 1,
+                    focus.progress,
+                    0x33FFFFFF,
+                    progColor,
+                    d12,
+                    new String[]{leftLabel, "目的地"}
+            );
+            spec.setGradient(0xFF19222C, 0xFF0C1016);
+        } else {
+            spec.setGradient(0xFF0A2A36, 0xFF051318);
+        }
+
         spec.legacyB1 = mainText;
         spec.legacyC1 = subText.isEmpty() ? mainText : subText;
         spec.defaultC = mainText;

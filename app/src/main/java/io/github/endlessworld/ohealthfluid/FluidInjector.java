@@ -67,8 +67,12 @@ final class FluidInjector {
     static FluidTemplateSpec buildSpec(String pkg, String title, String text,
                                        StatusBarNotification sbn) {
         final byte[] icon = appIconPng(pkg);
-        final byte[] notifIcon = sbn != null ? extractNotificationIconPng(sbn) : null;
-        return FluidTemplateRouter.route(pkg, title, text, icon, notifIcon);
+        final HyperOsFocusParser.FocusData focus = sbn != null
+                ? HyperOsFocusParser.parse(sbn, appContext()) : null;
+        final byte[] notifIcon = (focus != null && focus.mainIconPng != null)
+                ? focus.mainIconPng
+                : (sbn != null ? extractNotificationIconPng(sbn) : null);
+        return FluidTemplateRouter.route(pkg, title, text, icon, notifIcon, focus);
     }
 
     /**
@@ -324,7 +328,22 @@ final class FluidInjector {
         final Notification n = sbn.getNotification();
         final Bundle extras = n.extras;
 
-        // 1) 优先从自定义 RemoteViews（bigContentView / contentView）提取真实 UI 文案：
+        // 0) 最高优先级：小米 HyperOS 焦点通知（miui.focus.param）
+        //    包含精确的实时转向文案、剩余距离/时间、车牌、取餐码，不会被占位词 "正在骑行导航" 掩盖。
+        final HyperOsFocusParser.FocusData focus = HyperOsFocusParser.parse(sbn, appContext());
+        if (focus != null && focus.hasText()) {
+            final String fTitle = !focus.title.isEmpty() ? focus.title : focus.highlightTitle;
+            final StringBuilder fBody = new StringBuilder();
+            appendUnique(fBody, focus.content);
+            appendUnique(fBody, focus.subContent);
+            if (!focus.highlightTitle.isEmpty() && !focus.highlightTitle.equals(fTitle)) {
+                appendUnique(fBody, focus.highlightTitle);
+            }
+            appendUnique(fBody, focus.highlightContent);
+            return new String[]{fTitle, fBody.toString()};
+        }
+
+        // 1) 其次尝试从自定义 RemoteViews（bigContentView / contentView）提取真实 UI 文案：
         //    百度地图、高德地图、美团、滴滴等实时通知常把转向/距离/剩余时间画在 RemoteViews 里，
         //    而 EXTRA_TITLE/EXTRA_TEXT 里只有占位词（如 "正在骑行导航" / "百度地图 正在骑行导航"）。
         final List<String> rvTexts = extractRemoteViewsTexts(sbn);
