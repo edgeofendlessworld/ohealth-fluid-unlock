@@ -36,13 +36,28 @@ final class NotificationBridge {
     /** 我们真正注入过的卡片 key → 实际注入给 OPPO 健康的白名单包名（用于撤销，兼容智能助理代理包名映射）。 */
     private static final java.util.Map<String, String> INJECTED_PKG = new java.util.HashMap<>();
 
-    /**
-     * 当前卡片的「转向节点」指纹：{@code pkg|id|tag → FluidInjector.maneuverKey(...)}。
-     *
-     * <p>导航通知刷新极其频繁（距离、剩余时间），每次都震会把人震麻。
-     * 只有指纹变化（= 换了个转向动作）才当作关键节点，让手表震一下。
-     */
+    /** 非导航场景的状态指纹：{@code pkg|id|tag → spec.stateFingerprint}。 */
     private static final java.util.Map<String, Integer> MANEUVER = new java.util.HashMap<>();
+
+    /**
+     * 导航专属震动状态机：{@code pkg|id|tag → NavVibState}。
+     *
+     * <p>规则：转向变动或进入新路段（距离跳大 >30m）时静默吸收新路段的起始档位，不直接震动；
+     * 例如刚转弯到新街、下一路口只有 150m，此时 200-50m 档位会被静默吸收，直到进入 50-5m / <5m 才震动。
+     */
+    private static final java.util.Map<String, NavVibState> NAV_STATE = new java.util.HashMap<>();
+
+    private static final class NavVibState {
+        int lastAngle;
+        int lastMeters;
+        int lastBucket;
+
+        NavVibState(int angle, int meters, int bucket) {
+            this.lastAngle = angle;
+            this.lastMeters = meters;
+            this.lastBucket = bucket;
+        }
+    }
 
     /**
      * 是否把第三方通知伪造成卡片。
@@ -242,20 +257,26 @@ final class NotificationBridge {
         // 方向词/距离到底藏在哪个 extras 键里，靠这行日志判断（12 条上限，已截断）
         Log.i(TAG, "[BRIDGE] raw: " + FluidInjector.describeRawExtras(sbn));
 
-        // 路由到对应的手表原生流体云模板，并取该场景的关键节点指纹用于震动判定：
-        //   1) 卡片首次出现 → 震；
-        //   2) 关键节点变化（导航转向 / 外卖阶段推进 / 司机到达 / 取餐码变化 / 即将到站 / 检票口变化）→ 震；
-        //   其余仅距离/剩余时间跳变的刷新一律静默更新。
+        // 震动判定：
+        //   - 导航场景：转向变动/进入新路段（距离跳大 >30m）时静默吸收初始档位，不直接震动；
+        //     仅在同一路段内距离跨入更近档位（0→1 / 1→2 / 2→3）时震动；
+        //   - 其他场景：首次出现或状态指纹变化（外卖阶段推进 / 司机到达 / 取码变化 / 到站 / 检票口变化）时震动。
         final FluidTemplateSpec spec = FluidInjector.buildSpec(targetPkg, title, body, sbn);
         final String key = keyOf(sbn);
         final boolean first = !isInjected(sbn);
-        final int maneuver = spec.stateFingerprint;
-        boolean turnNode = false;
-        synchronized (MANEUVER) {
-            final Integer prev = MANEUVER.put(key, maneuver);
-            turnNode = prev != null && prev != maneuver;
+        final boolean shouldVibrate;
+        if ("navigation".equals(spec.sceneName)) {
+            shouldVibrate = evaluateNavVibration(key, first, spec);
+        } else {
+            final int fp = spec.stateFingerprint;
+            final boolean stateChanged;
+            synchronized (MANEUVER) {
+                final Integer prev = MANEUVER.put(key, fp);
+                stateChanged = prev != null && prev != fp;
+            }
+            shouldVibrate = first || stateChanged;
         }
-        final int notifyLevel = (first || turnNode) ? 1 : 0;
+        final int notifyLevel = shouldVibrate ? 1 : 0;
 
         // 卡片 id 沿用源通知 id：更新才是替换同一张卡，撤销也才找得到它
         if (FluidInjector.inject(cl, targetPkg, title, body, spec, sbn.getId(), notifyLevel)) {
@@ -263,8 +284,49 @@ final class NotificationBridge {
                 INJECTED_PKG.put(key, targetPkg);
             }
             Log.i(TAG, "[BRIDGE] scene=" + spec.sceneName + ", type=" + spec.keyTypes
-                    + ", vibrate=" + (notifyLevel == 1)
-                    + " (first=" + first + ", stateChanged=" + turnNode + ", fp=" + maneuver + ")");
+                    + ", vibrate=" + shouldVibrate
+                    + " (first=" + first + ", navMeters=" + spec.navMeters
+                    + ", navBucket=" + spec.navBucket + ")");
+        }
+    }
+
+    /**
+     * 导航距离档位震动状态机：
+     * <ul>
+     *   <li>首次出现：记录初始状态并震一次；</li>
+     *   <li>转向变动（{@code angle} 变化）或距离明显跳大（{@code curMeters > lastMeters + 30}，
+     *       说明刚过路口进入下一段路）：<b>静默吸收</b>新路段的起始档位，不震动；</li>
+     *   <li>同一路段内距离继续逼近且跨入更近档位（{@code curBucket > lastBucket}）：震动一次。</li>
+     * </ul>
+     */
+    private static boolean evaluateNavVibration(String key, boolean first, FluidTemplateSpec spec) {
+        synchronized (NAV_STATE) {
+            final NavVibState prev = NAV_STATE.get(key);
+            if (prev == null || first) {
+                NAV_STATE.put(key, new NavVibState(spec.navAngle, spec.navMeters, spec.navBucket));
+                return first;
+            }
+            final boolean angleChanged = spec.navAngle != prev.lastAngle;
+            final boolean distanceJumpedUp = spec.navMeters >= 0
+                    && prev.lastMeters >= 0
+                    && spec.navMeters > prev.lastMeters + 30;
+            if (angleChanged || distanceJumpedUp) {
+                // 新路段：静默吸收初始档位（例如刚转弯后下一路口 150m，200-50 档不震）
+                prev.lastAngle = spec.navAngle;
+                if (spec.navMeters >= 0) {
+                    prev.lastMeters = spec.navMeters;
+                }
+                prev.lastBucket = spec.navBucket;
+                return false;
+            }
+            if (spec.navMeters >= 0) {
+                prev.lastMeters = spec.navMeters;
+            }
+            if (spec.navBucket > prev.lastBucket) {
+                prev.lastBucket = spec.navBucket;
+                return true;
+            }
+            return false;
         }
     }
 
@@ -344,6 +406,9 @@ final class NotificationBridge {
         }
         synchronized (MANEUVER) {
             MANEUVER.remove(key);
+        }
+        synchronized (NAV_STATE) {
+            NAV_STATE.remove(key);
         }
         if (targetPkg == null) {
             return;

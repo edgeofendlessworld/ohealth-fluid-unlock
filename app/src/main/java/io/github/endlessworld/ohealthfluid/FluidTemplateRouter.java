@@ -250,12 +250,17 @@ final class FluidTemplateRouter {
 
         spec.indicatorText = !number.isEmpty() ? number
                 : (!gate.isEmpty() ? shortSummary(gate, 8) : shortSummary(headline, 8));
-        spec.addText("B", spec.indicatorText, 0xFF66C7FF, 0);
+        spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+        if (!rightCompat.isEmpty() && !rightCompat.equals(spec.indicatorText)) {
+            spec.addText("B0", shortSummary(rightCompat, 8), 0xFF66C7FF, 0);
+        }
 
         final byte[] icon = appIcon != null ? appIcon : drawBadgePng("行", 0xFF0088FF, 120);
         spec.addImage("icon", icon, false);
+        spec.addImage("compatLeftIcon", icon, false);
         spec.addImage("D1", icon, false);
         spec.addImage("A1", icon, false);
+        spec.addImage("A", icon, false);
 
         spec.setGradient(0xFF0A2F52, 0xFF061524);
         spec.legacyB1 = headline;
@@ -302,11 +307,15 @@ final class FluidTemplateRouter {
             }
             spec.addText("C2", statusText, 0xFF66E0A3, 0);
             spec.addText("C1", body.isEmpty() ? statusText : body, 0xCCFFFFFF, 0);
-            spec.indicatorText = statusText;
-            spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
+            spec.indicatorText = !line.isEmpty() ? line : statusText;
+            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+            if (!spec.indicatorText.equals(statusText)) {
+                spec.addText("B0", statusText, 0xFF66E0A3, 0);
+            }
 
             spec.addImage("D1", transitIcon, false);
             spec.addImage("A1", transitIcon, false);
+            spec.addImage("A", transitIcon, false);
             spec.setGradient(isSubway ? 0xFF083B22 : 0xFF072D4A, 0xFF05131E);
             spec.legacyB1 = mainTitle;
             spec.legacyC1 = statusText;
@@ -335,11 +344,16 @@ final class FluidTemplateRouter {
             spec.addText("G5", "实时", 0xFFFFFFFF, lineColor);
             spec.addText("C1", etaLabel + " " + dirText, 0xCCFFFFFF, 0);
 
-            spec.indicatorText = !stopsStr.isEmpty() ? (stopsStr + "站") : (etaMin + "分");
-            spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
+            final String etaShort = !stopsStr.isEmpty() ? (stopsStr + "站") : (etaMin + "分");
+            spec.indicatorText = !line.isEmpty() ? line : etaShort;
+            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+            if (!spec.indicatorText.equals(etaShort)) {
+                spec.addText("B0", etaShort, 0xFF66E0A3, 0);
+            }
 
             spec.addImage("D1", transitIcon, false);
             spec.addImage("A1", transitIcon, false);
+            spec.addImage("A", transitIcon, false);
             spec.setGradient(0xFF072D4A, 0xFF05131E);
             spec.legacyB1 = routeLabel + " " + etaLabel;
             spec.legacyC1 = dirText;
@@ -490,15 +504,19 @@ final class FluidTemplateRouter {
                 3, effStep, effPercent, 0x33FFFFFF, effColor, d12, nodes);
 
         final String focusIsland = focus != null ? focus.islandText : "";
-        spec.indicatorText = !etaMin.isEmpty() ? (etaMin + "分")
-                : (!dist.isEmpty() ? dist
-                : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 6) : stageTag));
-        spec.addText("B", spec.indicatorText, effColor, 0);
+        final String rightMetric = !etaMin.isEmpty() ? (etaMin + "分")
+                : (!dist.isEmpty() ? dist : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 6) : ""));
+        spec.indicatorText = !rightMetric.isEmpty() ? rightMetric : stageTag;
+        spec.addText("B", stageTag, 0xFFFFFFFF, 0);
+        if (!rightMetric.isEmpty() && !rightMetric.equals(stageTag)) {
+            spec.addText("B0", rightMetric, effColor, 0);
+        }
 
         final byte[] icon = (focus != null && focus.mainIconPng != null) ? focus.mainIconPng
                 : (appIcon != null ? appIcon : drawBadgePng(isExpress ? "递" : "餐", effColor, 120));
         spec.addImage("D1", icon, false);
         spec.addImage("A1", icon, false);
+        spec.addImage("A", icon, false);
 
         spec.setGradient(gradStart, gradEnd);
         spec.legacyB1 = mainText;
@@ -586,16 +604,20 @@ final class FluidTemplateRouter {
                 2, effStep, effPercent, 0x33FFFFFF, effColor, d12, null);
 
         final String focusIsland = focus != null ? focus.islandText : "";
-        spec.indicatorText = !etaMin.isEmpty() ? (etaMin + "分")
-                : (!dist.isEmpty() ? dist
-                : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 7)
-                : (!plate.isEmpty() ? shortSummary(plate, 7) : stageTag)));
-        spec.addText("B", spec.indicatorText, effColor, 0);
+        final String rightMetric = !etaMin.isEmpty() ? (etaMin + "分")
+                : (!dist.isEmpty() ? dist : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 7) : ""));
+        final String leftLabel = !plate.isEmpty() ? shortSummary(plate.replace(" ", ""), 7) : stageTag;
+        spec.indicatorText = !rightMetric.isEmpty() ? rightMetric : leftLabel;
+        spec.addText("B", leftLabel, 0xFFFFFFFF, 0);
+        if (!rightMetric.isEmpty() && !rightMetric.equals(leftLabel)) {
+            spec.addText("B0", rightMetric, effColor, 0);
+        }
 
         final byte[] icon = (focus != null && focus.mainIconPng != null) ? focus.mainIconPng
                 : (appIcon != null ? appIcon : drawBadgePng(isBike ? "骑" : "车", effColor, 120));
         spec.addImage("D1", icon, false);
         spec.addImage("A1", icon, false);
+        spec.addImage("A", icon, false);
 
         spec.setGradient(gradStart, gradEnd);
         spec.legacyB1 = plate.isEmpty() ? mainText : (plate + " · " + stageTag);
@@ -681,13 +703,15 @@ final class FluidTemplateRouter {
         spec.legacyC1 = subText.isEmpty() ? mainText : subText;
         spec.defaultC = mainText;
 
-        // 导航震动指纹：转向动作变化 + 剩余距离范围分档（200-50m / 50-5m / <5m 各震一次）。
-        // 不再要求文案里必须出现转向词（很多地图只在箭头图标里画方向，文字里只有距离），
-        // 只要提取到有效距离且跨入新档位就触发震动。
+        // 导航震动数据：交由 NotificationBridge 的路段状态机判定
+        // （转向变化或距离跳大时静默吸收新路段初始档位，不直接震动；仅在同一路段跨入更近档位时震动）
         final int angle = turnAngle(all);
         final boolean arriving = all.contains("到达") || all.contains("目的地");
         final int meters = distanceMeters(title, body);
         final int distBucket = navDistanceBucket(meters);
+        spec.navAngle = angle;
+        spec.navMeters = meters;
+        spec.navBucket = distBucket;
         spec.stateFingerprint = angle * 16 + (arriving ? 8 : 0) + distBucket;
         return spec;
     }

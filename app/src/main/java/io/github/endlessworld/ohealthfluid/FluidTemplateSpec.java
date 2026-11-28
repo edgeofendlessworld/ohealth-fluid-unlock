@@ -44,6 +44,15 @@ final class FluidTemplateSpec {
     /** 关键节点震动指纹：指纹变化时才触发一次震动（1），否则静默刷新（0）。 */
     int stateFingerprint;
 
+    /**
+     * 导航专属震动判定字段（仅 {@code sceneName == "navigation"} 时有效）：
+     * 转向变化或距离跳大时静默吸收新路段的初始档位，不直接震动；
+     * 仅在同一路段内距离跨入更近档位（0→1 / 1→2 / 2→3）时才震动。
+     */
+    int navAngle;
+    int navMeters = -1;
+    int navBucket;
+
     FluidTemplateSpec(String sceneName, String keyTypes) {
         this.sceneName = sceneName;
         this.keyTypes = keyTypes;
