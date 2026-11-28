@@ -109,8 +109,15 @@ final class FluidTemplateRouter {
             return buildAccessCode(pkg, safeTitle, safeBody, pickupCode, appIcon);
         }
 
-        // 2) 航班 / 高铁 / 12306
-        if (isTravelApp(pkg) || looksLikeTravelTicket(all)) {
+        // 2) 航班 / 高铁 / 12306：严格过滤，仅包含真实车次号或航班号的行程信息才走流体云，
+        //    其余（如 "购票成功通知 / 您已购票成功"、候补、积分、营销等）返回 null 走普通通知通道。
+        if (isTravelApp(pkg)) {
+            if (!hasRealTravelTripInfo(all)) {
+                return null;
+            }
+            return buildTravel(pkg, safeTitle, safeBody, appIcon, focus);
+        }
+        if (looksLikeTravelTicket(all)) {
             return buildTravel(pkg, safeTitle, safeBody, appIcon, focus);
         }
 
@@ -802,6 +809,19 @@ final class FluidTemplateRouter {
         return "com.umetrip.android.msky.app".equals(pkg)
                 || "com.crgt.ilife".equals(pkg)
                 || "com.MobileTicket".equals(pkg);
+    }
+
+    /**
+     * 出行软件（12306 / 国铁吉讯 / 航旅纵横）严格过滤：
+     * 必须包含真实的车次号（如 G1234 / Z271）或航班号（如 MU5101 / CA1234）才走流体云，
+     * 否则返回 false，让该消息只走普通通知通道。
+     */
+    private static boolean hasRealTravelTripInfo(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        return TRAIN_NO_PATTERN.matcher(text).find()
+                || FLIGHT_NO_PATTERN.matcher(text).find();
     }
 
     private static boolean isRideHailingApp(String pkg) {
