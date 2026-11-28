@@ -14,6 +14,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.RemoteViews;
 import android.widget.TextView;
 
@@ -386,6 +387,90 @@ final class FluidInjector {
      * 安全展开通知的 {@code bigContentView} / {@code contentView}，
      * 递归收集所有可见 {@link TextView} 的非空文本。
      */
+    /**
+     * 从 HyperOS 焦点通知的自定义 RemoteViews（{@code miui.focus.rv} / {@code miui.focus.rv.island.expand} 等）
+     * 补齐文案、真实 {@link ProgressBar} 进度百分比与主图。
+     */
+    static void enrichFromFocusRemoteViews(StatusBarNotification sbn, HyperOsFocusParser.FocusData data) {
+        try {
+            final Bundle extras = sbn.getNotification() != null ? sbn.getNotification().extras : null;
+            final Context base = appContext();
+            if (extras == null || base == null) {
+                return;
+            }
+            RemoteViews rv = null;
+            for (String key : HyperOsFocusParser.FOCUS_RV_KEYS) {
+                final Object p = extras.getParcelable(key);
+                if (p instanceof RemoteViews) {
+                    rv = (RemoteViews) p;
+                    break;
+                }
+            }
+            if (rv == null) {
+                return;
+            }
+            final Context pkgCtx = base.createPackageContext(
+                    sbn.getPackageName(), Context.CONTEXT_IGNORE_SECURITY);
+            final View root = rv.apply(pkgCtx, new FrameLayout(pkgCtx));
+
+            if (!data.hasText()) {
+                final List<String> texts = new ArrayList<>();
+                collectTexts(root, texts);
+                if (!texts.isEmpty()) {
+                    data.title = texts.get(0);
+                    if (texts.size() > 1) {
+                        data.content = texts.get(1);
+                    }
+                    if (texts.size() > 2) {
+                        final StringBuilder sb = new StringBuilder();
+                        for (int i = 2; i < texts.size(); i++) {
+                            appendUnique(sb, texts.get(i));
+                        }
+                        data.subContent = sb.toString();
+                    }
+                }
+            }
+            if (!data.hasProgress()) {
+                final int pct = findProgressPercent(root);
+                if (pct >= 0) {
+                    data.progress = pct;
+                }
+            }
+            if (data.mainIconPng == null) {
+                final Bitmap bmp = findBestImageBitmap(root);
+                if (bmp != null) {
+                    data.mainIconPng = bitmapToPng(bmp);
+                }
+            }
+        } catch (Throwable t) {
+            Log.d(TAG, "[FOCUS] focus RV enrich skipped: " + t.getClass().getSimpleName());
+        }
+    }
+
+    private static int findProgressPercent(View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE) {
+            return -1;
+        }
+        if (v instanceof ProgressBar) {
+            final ProgressBar pb = (ProgressBar) v;
+            if (!pb.isIndeterminate() && pb.getMax() > 0) {
+                final int pct = (int) Math.round(pb.getProgress() * 100.0 / pb.getMax());
+                return Math.max(0, Math.min(100, pct));
+            }
+            return -1;
+        }
+        if (v instanceof ViewGroup) {
+            final ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                final int pct = findProgressPercent(vg.getChildAt(i));
+                if (pct >= 0) {
+                    return pct;
+                }
+            }
+        }
+        return -1;
+    }
+
     private static List<String> extractRemoteViewsTexts(StatusBarNotification sbn) {
         final List<String> out = new ArrayList<>();
         try {
