@@ -126,15 +126,15 @@ FluidConfigCenter.getSupportApp(dataSourcePkgName);   // null 就 return false
 
 | 场景 | 适用应用 / 触发特征 | 手表原生 `KEY_TYPES` | 核心槽位与特性 |
 |---|---|---|---|
-| **外卖 / 快递（3 段进度）** | 美团、美团外卖、饿了么、朴朴超市、京东、淘宝、快递 | `center:common` + `ProcessInfo(allSteps=3)` | `ALL_STEPS=3`、`CURRENT_STEP`、`PERCENT`、`KEY_D13_NODES`（`接单/取货/送达` 或 `揽收/运输/派送`）、`D12` 进度图标、品牌主题色 `F_COLOR` 与 `F1` 背景渐变、`B1` 阶段高亮 `TextSpan` |
+| **外卖 / 快递（3 段进度）** | 美团、美团外卖、饿了么、朴朴超市、京东、淘宝、快递 | `center:common` + `ProcessInfo(allSteps=3)` | `ALL_STEPS=3`、`CURRENT_STEP`、`PERCENT`、`KEY_D13_NODES`（`接单/取货/送达` 或 `揽收/运输/派送`）、`D12` 进度图标、品牌主题色 `F_COLOR` 与 `F1` 背景渐变 |
 | **打车 / 骑行（2 段进度）** | 滴滴出行、哈啰、含车牌/网约车文案 | `center:common` + `ProcessInfo(allSteps=2)` | `ALL_STEPS=2`、`CURRENT_STEP`、`PERCENT`、`D12` 进度图标、自动识别车牌号并以绿牌/蓝牌 `TextSpan` 胶囊高亮、桌面指示窗 `B` 显示剩余时间/距离 |
 | **公交 / 地铁出行与到站** | 百度地图、高德地图、支付宝（含线路/站数/到站文案） | `center:public-transit-arrive` / `center:realtime_vehicle_arrival` / `center:public-transit1` | 到站提醒、实时车辆到站（`C4`/`C5`/`G5`）、乘车中多站 `key_process_transit_*` 站点进度条 |
-| **取餐码 / 取件码** | 取单码提醒、或任意白名单通知含取餐码/取件码/核销码 | `access-code` | `B4` 大号取码、`B1`/`C1`/`C2` 门店与详情、桌面指示窗 `B` 直接显示取码 |
+| **取餐码 / 取件码** | 取单码提醒、或任意白名单通知含取餐码/取件码/核销码 | `center:access-code` | `C1` 主取码、`C2` 副文、`B1` 标题、`D20` 图标（手表 `Le6/b0#d` 实测映射），桌面指示窗 `B` 直接显示取码 |
 | **航班 / 高铁 / 12306** | 航旅纵横、国铁吉讯、12306、含车次/航班号通知 | `custom:travel` | `departureStation` / `arrivalStation` / `departureTime` / `arrivalTime` / `number` / `subTitle1`（检票口/登机口）/ `subTitle2`（座位/航站楼） |
-| **地图导航** | 百度地图、高德地图 | `center:compat` | `A1` + `D1` 方向箭头 PNG、`B` 距离指示窗、转向变化触发震动 |
+| **地图导航** | 百度地图、高德地图 | `center:common` | `FluidExpandTemplate3` 双行大字+大图标面板（优先复用 `RemoteViews`/`largeIcon` 原生转向图，兜底自绘箭头），`B` 距离指示窗；转向变化及临近路口 **100m / 30m / 5m** 各震动一次 |
 
-- **双版本兼容（`OHealthCompat`）**：同时兼容 **OPPO 健康 6.9.40**（未混淆）与 **6.11.10+**（R8 混淆后的 `jg0.f`、`impl.fluid.external.a`、`impl.fluid.j`、`t0`、`zs.h1` 等）。
-- **关键节点震动**：`KEY_NOTIFY_LEVEL` = 1 只在卡片首次出现或关键状态变化（导航转向 / 外卖阶段推进 / 司机到达 / 取码变化 / 即将到站 / 检票口变化）时触发，其余静默更新。
+- **双版本兼容（`OHealthCompat`）**：同时兼容 **OPPO 健康 6.9.40**（未混淆）与 **6.11.10+**（R8 混淆后的 `jg0.f`、`impl.fluid.external.a`、`impl.fluid.j`、`t0`、`zs.h1`、`zs.f1` 等）。
+- **关键节点震动**：`KEY_NOTIFY_LEVEL` = 1 只在卡片首次出现或关键状态变化（导航转向与 100m/30m/5m 距离阈值 / 外卖阶段推进 / 司机到达 / 取码变化 / 即将到站 / 检票口变化）时触发，其余静默更新。
 
 ---
 
@@ -199,22 +199,53 @@ gradle assembleRelease
 
 ---
 
-## 五、已知限制
+## 五、当前进度与开发交接（重要）
+
+本节记录针对 **OPPO 健康 6.11.10** + **全智能手表桌面（`com.heytap.wearable.launcher`）** 的反编译结论与当前真实进度，供后续继续开发时直接接手，避免重复踩坑。
+
+### 1. 已完成项
+- **OPPO 健康 6.11.10 R8 混淆适配**（见 `OHealthCompat.java`）：
+  - `ExternalFluidCloudInjector` → `com.heytap.health.watch.notification.impl.fluid.external.a`（`a`/`b`）
+  - `FluidConfigCenter` → `com.heytap.health.watch.notification.impl.fluid.j`（`f`/`c`/`e`）
+  - `FluidManager` → `com.heytap.health.watch.notification.impl.fluid.u`（`d`）
+  - `ConverterWorker` → `jg0.f`（`f(hnb, bundle, parsedBuilder)`）
+  - 能力闸门：`zs.h1#n3`（`isSupportFluid`）、`t0#H1`（`isSupportSecondFluid`）、`t0#q`（`isDeviceSupportFluid`）、**`zs.f1#o3`（`isNewPbFieldCompat`，必须 Hook 为 `false`）**
+  - 设置页：`FluidViewModel#s`（6.9.40 为 `loadData`）
+- **手表端渲染机制已完全摸清**（反编译自 `com.heytap.wearable.launcher`，**无联网模板**，全部本地写死）：
+  - `FluidDetailsView` + `FluidProtoMapper`（`Le6/w`、`Le6/b0`）共分发到 5 套原生布局：`FluidExpandTemplate1`（`Li6/f`，2/3 段进度条 + 公交站点/到站/实时车）、`FluidExpandTemplate2`（`multi-texts`/倒计时）、`FluidExpandTemplate3`（`Lf2/d`，大图标双行大字导航卡 + `access-code` 取码卡）、`FluidExpandTemplate4SportMatch`（`center:mirror` 赛事比分）、`custom:travel`（航班/高铁/12306）。
+- **已踩过并修复的 4 个关键协议坑**：
+  1. **`zs.f1#o3()`（`isNewPbFieldCompat`）**：若为 `true`，`jg0.f#f` 会把除 3 个出行 App 外的所有卡片强行覆盖成 `center:compat`，而手表收到 `compat` 会把 `allSteps`/`currentStep` 清零并退化成单行卡。现已强制 Hook 为 `false`。
+  2. **`BG_COLOR` / `F_COLOR` 格式**：`jg0.f#f` 使用 `Integer.parseInt(String)` 解析，必须传**十进制有符号 ARGB 整数字符串**（如 `"-12032"`），传 `"#RRGGBB"` 会抛 `NumberFormatException` 导致进度条消失。
+  3. **`KEY_TYPES` 前缀校验**：`jg0.f#f` 只放行包含 `center:` 或 `custom:` 的值，否则重置为 `center:common`，因此取码模板必须写 `center:access-code`。
+  4. **`access-code` 槽位**：手表 `Le6/b0#d` 读取的是 `C1`（主取码）、`C2`（副文）、`B1`（标题）、`D20`（图标），并非 `B4`。
+- **已接入 `RemoteViews` 提取与 100m/30m/5m 导航震动**：
+  - `FluidInjector.extractText()` 会优先展开通知的 `bigContentView`/`contentView` 提取真实文案和 `ImageView` 位图；
+  - 导航在转向变化及剩余距离跨入 `≤100m` / `≤30m` / `≤5m` 时各震一次。
+
+### 2. 当前瓶颈与待办（下一步重点）
+- **核心瓶颈：普通 Android 通知缺少实时结构化数据**。
+  - 在非 ColorOS 手机上，第三方 App（尤其是百度地图骑行/步行导航）检测不到潘塔纳尔服务，退化为精简通知（甚至只给 `"正在骑行导航"` 占位文案，不给总距离/剩余公里数/进度百分比）。
+  - 曾尝试给导航套用原生样式的 2 段进度条（`ALL_STEPS=2` + 骑行/步行/驾车 `D12` 剪影 + 底部 `剩余Xkm / 目的地`，见历史提交 `b7f6004`），因通知缺总距离/剩余距离导致进度条不会随行程推进，已按用户要求在 `bdf1405` 回退为 `FluidExpandTemplate3` 双行大字导航卡。
+- **后续突破方向（二选一）**：
+  1. **路线 A（推荐，零额外作用域）—— 解析宿主 ROM 的焦点通知 / 灵动岛 `extras`**：若手机为小米 HyperOS（`miui.focus.param` / `miui.focus.pics`）、vivo OriginOS、荣耀 MagicOS、魅族 Flyme 或 Android 16，第三方 App 已把精确进度、剩余距离/时间、转向图写进通知 `extras`，直接在 `NotificationBridge`/`FluidInjector` 里解析即可驱动所有进度条与原生模板。
+  2. **路线 B（全机型通用）—— 扩展模块作用域 Hook 目标 App**：直接 Hook 百度地图/高德/美团/滴滴内部状态回调（或欺骗其潘塔纳尔环境检测），将真实结构化数据通过 `ExternalFluidCloudInjector` 喂给 OPPO 健康。
+
+---
+
+## 六、已知限制
 
 - **手表端才会渲染**。手机侧的流体云胶囊由 ColorOS 的 `com.oplus.pantanal.ums` 决定，App 只是服务方，本模块不碰手机状态栏。
-- **箭头是画的，不是原生资源**。原生导航卡的方位图标来自云端模板（webp），拿不到；这里按通知里的「左转/右转/掉头…」等方向词现画一个 120×120 的 PNG。文案里没有方向词时一律画成直行。
-- **距离靠正则抠**。指示窗的 `B` 层取通知文案里第一个「数字 + 米/公里」，取不到就不写该槽位（指示窗不显示距离，但卡片本身正常）。
-- **模板固定为 `center:compat`**。原生卡片的 `KEY_TYPES` 由云端模板节点拼出，第三方通知走镜像通知模板；若固件对某类应用要求专有模板，会退化成普通卡样式。
-- **`webp_md5` 未提供**。原生卡片支持 webp 动图，这里只发 PNG 静图。
+- **部分图标为自绘 PNG**：无法从 `RemoteViews`/`largeIcon` 提取到原生图标时，导航箭头与进度条 `D12` 图标使用代码绘制 PNG 兜底。
+- **`webp_md5` 未提供**：原生卡片支持 webp 动图，目前只发 PNG 静图。
 - **`ExternalFluidCloudReceiver` 是动态注册的**（`AndroidManifest.xml` 中搜不到），广播注入路线未采用。
 - 兼容 Android 14+ 的 LSPosed，需正确声明作用域。
 
 ---
 
-## 六、免责声明
+## 七、免责声明
 
 仅供在**你本人拥有的设备**上做技术验证与学习交流。请勿用于绕过系统安全机制或商业用途。作者不对任何滥用行为负责。
 
-## 七、许可
+## 八、许可
 
 [MIT](LICENSE)
