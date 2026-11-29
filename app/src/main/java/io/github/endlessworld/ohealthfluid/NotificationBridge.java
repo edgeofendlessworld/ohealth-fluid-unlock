@@ -51,11 +51,13 @@ final class NotificationBridge {
         int lastAngle;
         int lastMeters;
         int lastBucket;
+        boolean lastOffRoute;
 
-        NavVibState(int angle, int meters, int bucket) {
+        NavVibState(int angle, int meters, int bucket, boolean offRoute) {
             this.lastAngle = angle;
             this.lastMeters = meters;
             this.lastBucket = bucket;
+            this.lastOffRoute = offRoute;
         }
     }
 
@@ -308,9 +310,22 @@ final class NotificationBridge {
         synchronized (NAV_STATE) {
             final NavVibState prev = NAV_STATE.get(key);
             if (prev == null || first) {
-                NAV_STATE.put(key, new NavVibState(spec.navAngle, spec.navMeters, spec.navBucket));
-                return first;
+                NAV_STATE.put(key, new NavVibState(
+                        spec.navAngle, spec.navMeters, spec.navBucket, spec.navOffRoute));
+                return first || spec.navOffRoute;
             }
+            // 偏航 / 偏离导航 / 重新规划路线：由非偏航切入偏航时立刻震动一次
+            final boolean enteredOffRoute = spec.navOffRoute && !prev.lastOffRoute;
+            prev.lastOffRoute = spec.navOffRoute;
+            if (enteredOffRoute) {
+                prev.lastAngle = spec.navAngle;
+                if (spec.navMeters >= 0) {
+                    prev.lastMeters = spec.navMeters;
+                }
+                prev.lastBucket = spec.navBucket;
+                return true;
+            }
+
             final boolean angleChanged = spec.navAngle != prev.lastAngle;
             final boolean distanceJumpedUp = spec.navMeters >= 0
                     && prev.lastMeters >= 0

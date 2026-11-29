@@ -734,11 +734,14 @@ final class FluidTemplateRouter {
         // （转向变化或距离跳大时静默吸收新路段初始档位，不直接震动；仅在同一路段跨入更近档位时震动）
         final int angle = turnAngle(all);
         final boolean arriving = all.contains("到达") || all.contains("目的地");
+        final boolean offRoute = all.contains("偏航") || all.contains("偏离")
+                || all.contains("重新规划") || all.contains("重新算路");
         final int meters = distanceMeters(title, body);
         final int distBucket = navDistanceBucket(meters);
         spec.navAngle = angle;
         spec.navMeters = meters;
         spec.navBucket = distBucket;
+        spec.navOffRoute = offRoute;
         spec.stateFingerprint = angle * 16 + (arriving ? 8 : 0) + distBucket;
         return spec;
     }

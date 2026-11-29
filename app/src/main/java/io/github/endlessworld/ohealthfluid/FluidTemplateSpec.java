@@ -58,6 +58,8 @@ final class FluidTemplateSpec {
     int navAngle;
     int navMeters = -1;
     int navBucket;
+    /** 偏航/重新规划路线标记：由 false 转为 true 时震动提醒一次。 */
+    boolean navOffRoute;
 
     FluidTemplateSpec(String sceneName, String keyTypes) {
         this.sceneName = sceneName;
