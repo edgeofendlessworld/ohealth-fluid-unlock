@@ -693,10 +693,10 @@ final class FluidTemplateRouter {
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         }
 
-        // 详细弧形视窗绝不放地图应用 logo：
-        // - 有真实转向箭头（或距离/方向词）时，详细视窗 A 放转向箭头（如 [↑ 68米]）；
-        // - 像「卫星信号弱 / 导航开始」这类无转向指示的状态，详细视窗只显示文字（suppressArcIcon=true）；
-        // - 收起后的简略视窗 A1 始终保留地图应用 logo（缺省时回退箭头）。
+        // 详细弧形视窗与简略视窗均优先使用转向箭头，绝不放地图应用 logo 抢占导航指示：
+        // - 有真实转向箭头（或距离/方向词）时，详细视窗 A 与简略视窗 A1 均显示转向箭头；
+        // - 像「卫星信号弱 / 导航开始」这类无转向指示的状态，详细视窗只显示文字（suppressArcIcon=true），
+        //   简略视窗 A1 回退地图应用 logo。
         spec.suppressArcIcon = true;
         final boolean hasNavArrow = notifIcon != null || !dist.isEmpty() || !turn.isEmpty();
         final byte[] arrow = notifIcon != null ? notifIcon : (hasNavArrow ? turnArrowPng(all) : null);
@@ -706,7 +706,7 @@ final class FluidTemplateRouter {
         } else if (appIcon != null) {
             spec.addImage("D1", appIcon, false);
         }
-        final byte[] collapsedIcon = appIcon != null ? appIcon : arrow;
+        final byte[] collapsedIcon = arrow != null ? arrow : appIcon;
         if (collapsedIcon != null) {
             spec.addImage("A1", collapsedIcon, false);
         }
