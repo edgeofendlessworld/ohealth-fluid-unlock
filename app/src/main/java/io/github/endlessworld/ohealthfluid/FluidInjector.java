@@ -198,11 +198,14 @@ final class FluidInjector {
             fluidData.putBoolean("key_process_transit_is_transfer_line", tp.isTransferLine);
         }
 
-        // 7) 震动档位 & 强提醒弹卡标记：
-        //    手表端 Le6/m#s 与 FluidDisplayCoordinator 在 notifyLevel=1 且 forceShow=true 时
-        //    才会主动亮屏/弹卡并调用 q.T(52) 震动；静默刷新（notifyLevel=0）时关掉 forceShow。
+        // 7) 震动档位 & 展开页保活标记：
+        //    手表端 La8/f#invoke 实测：
+        //    - notifyLevel (Lb6/c->d)：决定是否主动弹卡并震动（0=静默刷新，1=弹卡+震动）；
+        //    - forceShow (Lb6/c->p = KEY_NOTIFY_FORCE_SHOW)：在 notifyLevel==0 静默刷新时，
+        //      若 forceShow==false，手表会直接调用 Le6/m#n() (removeFluidView) 把当前展开的完整流体云退回桌面；
+        //      只有 forceShow==true 才会跳过 removeFluidView 并走 Le6/m#s() 原地刷新内容（且不震动不弹卡）。
         fluidData.putInt(NOTIFY_LEVEL_KEY, notifyLevel);
-        fluidData.putBoolean("KEY_NOTIFY_FORCE_SHOW", notifyLevel >= 1);
+        fluidData.putBoolean("KEY_NOTIFY_FORCE_SHOW", true);
 
         // 8) 旧协议扁平键 + DEFAULT_C 兜底
         final String titleSafe = title == null ? "" : title;
