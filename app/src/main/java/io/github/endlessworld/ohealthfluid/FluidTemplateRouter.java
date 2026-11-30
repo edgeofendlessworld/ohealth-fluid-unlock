@@ -67,7 +67,8 @@ final class FluidTemplateRouter {
             "(\\d{1,4}路|\\d{1,2}号线|快线\\d+号?|BRT\\d*|地铁[\\u4e00-\\u9fa50-9]{1,6}线)");
 
     private static final Pattern STOPS_LEFT_PATTERN = Pattern.compile(
-            "(?:还有|距|剩余|剩)\\s*(\\d{1,2})\\s*站");
+            "(?:还有|距离下车|距下车|距离目的地|距目的地|距|剩余|剩|还差|再坐)\\s*(\\d{1,2}|两|一)\\s*站"
+                    + "|(\\d{1,2}|两|一)\\s*站(?:后下车|后换乘|下车|换乘|到达|到站)");
 
     private static final Pattern NEXT_STATION_PATTERN = Pattern.compile(
             "(?:下一站|即将到达|到达|当前站)[：:\\s]*([\\u4e00-\\u9fa5A-Za-z0-9]{2,10})");
@@ -102,6 +103,12 @@ final class FluidTemplateRouter {
         final String safeTitle = title == null ? "" : title.trim();
         final String safeBody = body == null ? "" : body.trim();
         final String all = safeTitle + " " + safeBody;
+
+        // 0) 地图常驻占位通知（如 "高德地图正在持续为您导航"、"正在骑行导航"、"正在步行导航"）
+        //    在所有分支之前直接忽略，避免误入公交/导航等流体云模板。
+        if (isMapApp(pkg) && isBareNavPlaceholder(all)) {
+            return null;
+        }
 
         // 1) 取餐码 / 取件码（跨 App 识别：麦当劳/瑞幸/美团/饿了么/菜鸟/支付宝/京东/取单码）
         final String pickupCode = extractPickupCode(all);
@@ -296,7 +303,8 @@ final class FluidTemplateRouter {
                                                         byte[] appIcon) {
         final String all = title + " " + body;
         final String line = extractFirstGroup(TRANSIT_LINE_PATTERN, all, "");
-        final String stopsStr = extractFirstGroup(STOPS_LEFT_PATTERN, all, "");
+        final int stopsNum = extractStopsLeft(all);
+        final String stopsStr = stopsNum >= 0 ? String.valueOf(stopsNum) : "";
         final String etaMin = extractFirstGroup(ETA_MIN_PATTERN, all, "");
         final String nextStation = extractFirstGroup(NEXT_STATION_PATTERN, all, "");
         final String direction = extractFirstGroup(DIRECTION_PATTERN, all, "");
@@ -306,11 +314,14 @@ final class FluidTemplateRouter {
                 : drawBadgePng(isSubway ? "铁" : "公", lineColor, 120);
 
         // 3a) 已到站 / 即将到站 → center:public-transit-arrive
-        if (all.contains("已到站") || all.contains("即将到站") || all.contains("准备下车")
-                || all.contains("进站")) {
+        final boolean isArrivedNow = all.contains("已到站") || all.contains("已到达")
+                || all.contains("请下车") || all.contains("本站下车") || stopsNum == 0;
+        final boolean isArrivingSoon = all.contains("即将到站") || all.contains("准备下车")
+                || all.contains("进站");
+        if (isArrivedNow || isArrivingSoon) {
             final FluidTemplateSpec spec = new FluidTemplateSpec(
                     "transit-arrive", "center:public-transit-arrive");
-            final String statusText = all.contains("已到站") ? "已到站" : "即将到站";
+            final String statusText = isArrivedNow ? "已到站" : "即将到站";
             final String mainTitle = !nextStation.isEmpty() ? nextStation
                     : (!line.isEmpty() ? line : (title.isEmpty() ? statusText : title));
 
@@ -332,12 +343,12 @@ final class FluidTemplateRouter {
 
             spec.addImage("D1", transitIcon, false);
             spec.addImage("A1", transitIcon, false);
-            spec.addImage("A", transitIcon, false);
             spec.setGradient(isSubway ? 0xFF083B22 : 0xFF072D4A, 0xFF05131E);
             spec.legacyB1 = mainTitle;
             spec.legacyC1 = statusText;
             spec.defaultC = mainTitle;
-            spec.stateFingerprint = ("arrive:" + line + "|" + statusText).hashCode();
+            // 统一公交震动档位：剩余2站=8102、剩余1站=8101、到站=8200
+            spec.stateFingerprint = (!isArrivedNow && stopsNum == 1) ? 8101 : 8200;
             return spec;
         }
 
@@ -370,14 +381,12 @@ final class FluidTemplateRouter {
 
             spec.addImage("D1", transitIcon, false);
             spec.addImage("A1", transitIcon, false);
-            spec.addImage("A", transitIcon, false);
             spec.setGradient(0xFF072D4A, 0xFF05131E);
             spec.legacyB1 = routeLabel + " " + etaLabel;
             spec.legacyC1 = dirText;
             spec.defaultC = spec.legacyB1;
-            // 只在剩余站数变化且 <= 2 站时震动提醒
-            final int stopsNum = safeInt(stopsStr, 9);
-            spec.stateFingerprint = stopsNum <= 2 ? (8100 + stopsNum) : 8100;
+            // 仅在剩余 2 站（8102）、剩余 1 站（8101）或到站（8200）时震动，>2 站保持 8100 静默
+            spec.stateFingerprint = transitVibFingerprint(stopsNum);
             return spec;
         }
 
@@ -418,7 +427,8 @@ final class FluidTemplateRouter {
         spec.legacyB1 = title.isEmpty() ? (curNode + " → " + midNode) : title;
         spec.legacyC1 = body;
         spec.defaultC = spec.legacyB1;
-        spec.stateFingerprint = ("transit:" + midNode + "|" + transfer).hashCode();
+        // 公交/地铁乘车中同样仅在剩余 2 站、1 站、到站时触发震动
+        spec.stateFingerprint = transitVibFingerprint(stopsNum);
         return spec;
     }
 
@@ -533,7 +543,6 @@ final class FluidTemplateRouter {
                 : (appIcon != null ? appIcon : drawBadgePng(isExpress ? "递" : "餐", effColor, 120));
         spec.addImage("D1", icon, false);
         spec.addImage("A1", icon, false);
-        spec.addImage("A", icon, false);
 
         spec.setGradient(gradStart, gradEnd);
         spec.legacyB1 = mainText;
@@ -634,7 +643,6 @@ final class FluidTemplateRouter {
                 : (appIcon != null ? appIcon : drawBadgePng(isBike ? "骑" : "车", effColor, 120));
         spec.addImage("D1", icon, false);
         spec.addImage("A1", icon, false);
-        spec.addImage("A", icon, false);
 
         spec.setGradient(gradStart, gradEnd);
         spec.legacyB1 = plate.isEmpty() ? mainText : (plate + " · " + stageTag);
@@ -812,12 +820,15 @@ final class FluidTemplateRouter {
     }
 
     /**
-     * 过滤掉只有占位词的常驻提示（如 "正在骑行导航"、"百度地图 正在骑行导航"、"正在步行导航"），
-     * 避免覆盖或顶掉真正的转向导航卡片。
+     * 过滤掉只有占位词的常驻提示（如 "高德地图正在持续为您导航"、"XXX正在持续为您导航"、
+     * "正在骑行导航"、"正在步行导航"），避免进入流体云或覆盖真正的转向导航卡片。
      */
     private static boolean isBareNavPlaceholder(String text) {
         if (text == null) {
             return false;
+        }
+        if (text.contains("正在持续为您导航") || text.contains("持续为您导航")) {
+            return true;
         }
         final String stripped = text
                 .replace("百度地图", "")
@@ -1008,23 +1019,66 @@ final class FluidTemplateRouter {
         }
     }
 
+    /** 提取公交/地铁剩余站数（支持阿拉伯数字及 "两"/"一"）；未匹配返回 -1。 */
+    private static int extractStopsLeft(String text) {
+        if (text == null || text.isEmpty()) {
+            return -1;
+        }
+        final Matcher m = STOPS_LEFT_PATTERN.matcher(text);
+        if (!m.find()) {
+            return -1;
+        }
+        String token = m.group(1);
+        if (token == null || token.isEmpty()) {
+            token = m.group(2);
+        }
+        if (token == null || token.isEmpty()) {
+            return -1;
+        }
+        if ("两".equals(token)) {
+            return 2;
+        }
+        if ("一".equals(token)) {
+            return 1;
+        }
+        return safeInt(token, -1);
+    }
+
+    /**
+     * 公交/地铁震动指纹：
+     * 剩余 2 站（8102）、剩余 1 站（8101）、到站（8200）各震动一次；
+     * 其余站数（>2 站或未知）统一返回 8100 保持静默。
+     */
+    private static int transitVibFingerprint(int stopsNum) {
+        if (stopsNum == 0) {
+            return 8200;
+        }
+        if (stopsNum == 1) {
+            return 8101;
+        }
+        if (stopsNum == 2) {
+            return 8102;
+        }
+        return 8100;
+    }
+
     /**
      * 导航距离范围分档：
      * <ul>
      *   <li>{@code > 200m} 或无距离 → 0</li>
-     *   <li>{@code (50m, 200m]}（200-50 档）→ 1</li>
-     *   <li>{@code [5m, 50m]}（50-5 档）→ 2</li>
-     *   <li>{@code < 5m}（小于 5 档）→ 3</li>
+     *   <li>{@code (100m, 200m]}（200m 档）→ 1</li>
+     *   <li>{@code (20m, 100m]}（100m 档）→ 2</li>
+     *   <li>{@code <= 20m}（20m 档）→ 3</li>
      * </ul>
      */
     private static int navDistanceBucket(int meters) {
         if (meters < 0 || meters > 200) {
             return 0;
         }
-        if (meters < 5) {
+        if (meters <= 20) {
             return 3;
         }
-        if (meters <= 50) {
+        if (meters <= 100) {
             return 2;
         }
         return 1;

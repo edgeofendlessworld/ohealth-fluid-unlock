@@ -331,7 +331,7 @@ final class NotificationBridge {
                     && prev.lastMeters >= 0
                     && spec.navMeters > prev.lastMeters + 30;
             if (angleChanged || distanceJumpedUp) {
-                // 新路段：静默吸收初始档位（例如刚转弯后下一路口 150m，200-50 档不震）
+                // 新路段：静默吸收初始档位（例如刚转弯后下一路口 150m，200-100 档不震）
                 prev.lastAngle = spec.navAngle;
                 if (spec.navMeters >= 0) {
                     prev.lastMeters = spec.navMeters;

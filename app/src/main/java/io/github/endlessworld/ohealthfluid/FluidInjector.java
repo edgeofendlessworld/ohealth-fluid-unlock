@@ -147,22 +147,11 @@ final class FluidInjector {
         }
         fluidData.putParcelableArrayList("fluid_texts", textItems);
 
-        // 3) 图片槽位 fluid_images（含 D12 进度图标；若存在 A1 且未单独提供 A，同步补一份 A 槽位，
-        //    与官方 UPK 模板一致：手表 IndicatorView 弧形胶囊需要 A(图标) + B(距离文本) 同框展示，
-        //    缺 A 时容易在圆形图标与文本之间来回闪烁）
-        final ArrayList<Bundle> imageItems = new ArrayList<>(spec.images.size() + 2);
-        byte[] a1Bytes = null;
-        boolean hasLevelA = false;
+        // 3) 图片槽位 fluid_images（含 D12 进度图标；详细弧形视窗 A 不再自动回填应用 logo，
+        //    仅由场景按需显式指定（如导航转向箭头），收起后的简略视窗继续通过 A1 展示应用 logo）
+        final ArrayList<Bundle> imageItems = new ArrayList<>(spec.images.size() + 1);
         for (FluidTemplateSpec.ImageItem img : spec.images) {
             imageItems.add(imageItem(img.level, img.bytes, img.square, null));
-            if ("A".equals(img.level)) {
-                hasLevelA = true;
-            } else if ("A1".equals(img.level)) {
-                a1Bytes = img.bytes;
-            }
-        }
-        if (!spec.suppressArcIcon && !hasLevelA && a1Bytes != null && !spec.indicatorText.isEmpty()) {
-            imageItems.add(imageItem("A", a1Bytes, false, null));
         }
         if (spec.process != null && spec.process.d12Bytes != null && spec.process.d12Bytes.length > 0) {
             final String d12Md5 = OHealthCompat.md5Hex(spec.process.d12Bytes);
