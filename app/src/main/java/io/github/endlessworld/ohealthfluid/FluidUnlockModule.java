@@ -307,8 +307,11 @@ public final class FluidUnlockModule extends XposedModule {
         if (b.containsKey(FluidInjector.NOTIFY_LEVEL_KEY)) {
             final int level = b.getInt(FluidInjector.NOTIFY_LEVEL_KEY, 1);
             b.putInt("KEY_NOTIFY_LEVEL", level);
+            // external.a#a 会无条件把 KEY_FLUID_DISMISS_ONCE 写成 true（样例卡残留），
+            // 显式改回 false 避免手表/MCU 将持续更新的流体云当成一次性卡片关闭。
+            b.putBoolean("KEY_FLUID_DISMISS_ONCE", false);
             logOnce("normalizeFluidBundle", "[GATE] KEY_NOTIFY_LEVEL -> " + level
-                    + " (injector would force 1)");
+                    + ", KEY_FLUID_DISMISS_ONCE -> false (injector would force 1/true)");
         }
     }
 

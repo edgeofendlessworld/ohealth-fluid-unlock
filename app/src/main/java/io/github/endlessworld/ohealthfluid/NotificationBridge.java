@@ -2,11 +2,15 @@ package io.github.endlessworld.ohealthfluid;
 
 import android.app.Notification;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -30,22 +34,43 @@ final class NotificationBridge {
     private static final String NLS =
             "com.heytap.health.watch.commonnotification.HeytapNotificationListenerService";
 
-    /** 最近一次注入的内容签名：{@code pkg|id|tag → title\u0001text}，用于丢掉完全相同的重复回调。 */
-    private static final java.util.Map<String, String> LAST_SIG = new java.util.HashMap<>();
+    /** 通知撤销后的防抖宽限期（毫秒）：HyperOS 超级岛刷新时可能先撤旧通知再发新通知，宽限期内续上则不退出手表展开页。 */
+    private static final long REMOVE_DEBOUNCE_MS = 1500L;
 
-    /** 我们真正注入过的卡片 key → 实际注入给 OPPO 健康的白名单包名（用于撤销，兼容智能助理代理包名映射）。 */
-    private static final java.util.Map<String, String> INJECTED_PKG = new java.util.HashMap<>();
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
 
-    /** 非导航场景的状态指纹：{@code pkg|id|tag → spec.stateFingerprint}。 */
-    private static final java.util.Map<String, Integer> MANEUVER = new java.util.HashMap<>();
+    /** 最近一次注入的内容签名：{@code sessionKey → title\u0001text...}，用于丢掉完全相同的重复回调。 */
+    private static final Map<String, String> LAST_SIG = new HashMap<>();
+
+    /** 源通知 key（{@code pkg|id|tag}）→ 所属稳定流体云会话。 */
+    private static final Map<String, SessionRef> SBN_TO_SESSION = new HashMap<>();
+
+    /** 每个稳定会话当前关联的活跃源通知 key 集合，以及待执行的延迟撤销任务。 */
+    private static final Map<String, Set<String>> SESSION_SBNS = new HashMap<>();
+    private static final Map<String, Runnable> PENDING_REMOVES = new HashMap<>();
+
+    /** 非导航场景的状态指纹：{@code sessionKey → spec.stateFingerprint}。 */
+    private static final Map<String, Integer> MANEUVER = new HashMap<>();
 
     /**
-     * 导航专属震动状态机：{@code pkg|id|tag → NavVibState}。
+     * 导航专属震动状态机：{@code sessionKey → NavVibState}。
      *
      * <p>规则：转向变动或进入新路段（距离跳大 >30m）时静默吸收新路段的起始档位，不直接震动；
-     * 例如刚转弯到新街、下一路口只有 150m，此时 200-50m 档位会被静默吸收，直到进入 50-5m / <5m 才震动。
+     * 例如刚转弯到新街、下一路口只有 150m，此时 200-100m 档位会被静默吸收，直到进入 100m / 20m 才震动。
      */
-    private static final java.util.Map<String, NavVibState> NAV_STATE = new java.util.HashMap<>();
+    private static final Map<String, NavVibState> NAV_STATE = new HashMap<>();
+
+    private static final class SessionRef {
+        final String sessionKey;
+        final String targetPkg;
+        final int cardId;
+
+        SessionRef(String sessionKey, String targetPkg, int cardId) {
+            this.sessionKey = sessionKey;
+            this.targetPkg = targetPkg;
+            this.cardId = cardId;
+        }
+    }
 
     private static final class NavVibState {
         int lastAngle;
@@ -248,48 +273,48 @@ final class NotificationBridge {
             return;
         }
 
-        if (isDuplicate(sbn, title, body)) {
-            return;
-        }
-
-        Log.i(TAG, "[BRIDGE] whitelisted notification: srcPkg=" + pkg
-                + (targetPkg.equals(pkg) ? "" : " -> targetPkg=" + targetPkg)
-                + ", id=" + sbn.getId()
-                + ", title=" + title + ", text=" + body);
-        // 方向词/距离到底藏在哪个 extras 键里，靠这行日志判断（12 条上限，已截断）
-        Log.i(TAG, "[BRIDGE] raw: " + FluidInjector.describeRawExtras(sbn));
-
-        // 震动判定：
-        //   - 导航场景：转向变动/进入新路段（距离跳大 >30m）时静默吸收初始档位，不直接震动；
-        //     仅在同一路段内距离跨入更近档位（0→1 / 1→2 / 2→3）时震动；
-        //   - 其他场景：首次出现或状态指纹变化（外卖阶段推进 / 司机到达 / 取码变化 / 到站 / 检票口变化）时震动。
         final FluidTemplateSpec spec = FluidInjector.buildSpec(targetPkg, title, body, sbn);
         if (spec == null) {
             Log.d(TAG, "[BRIDGE] ignored non-template notification: pkg=" + targetPkg
                     + ", title=" + title);
             return;
         }
-        final String key = keyOf(sbn);
-        final boolean first = !isInjected(sbn);
+
+        // 稳定会话键与稳定卡片 id：
+        // 手表端 FluidDetailsManager 通过 fluidKey（= 0|targetPkg|cardId|null|0）识别同一张卡片；
+        // HyperOS 超级岛刷新时可能更换 sbn.getId() 或先撤再发，复用稳定 cardId 可保证手表展开页原地刷新不退出。
+        final String sbnKey = keyOf(sbn);
+        final String sKey = sessionKeyOf(targetPkg, spec, sbn.getId());
+        final int cardId = stableCardId(sKey);
+
+        if (isDuplicate(sKey, sbn, title, body)) {
+            // 即使文案重复，只要同会话有待执行的延迟撤销，也要顺手取消（防止误撤）
+            bindSession(sbnKey, sKey, targetPkg, cardId);
+            return;
+        }
+
+        Log.i(TAG, "[BRIDGE] whitelisted notification: srcPkg=" + pkg
+                + (targetPkg.equals(pkg) ? "" : " -> targetPkg=" + targetPkg)
+                + ", sbnId=" + sbn.getId() + ", cardId=" + cardId + ", session=" + sKey
+                + ", title=" + title + ", text=" + body);
+        Log.i(TAG, "[BRIDGE] raw: " + FluidInjector.describeRawExtras(sbn));
+
+        final boolean first = bindSession(sbnKey, sKey, targetPkg, cardId);
         final boolean shouldVibrate;
         if ("navigation".equals(spec.sceneName)) {
-            shouldVibrate = evaluateNavVibration(key, first, spec);
+            shouldVibrate = evaluateNavVibration(sKey, first, spec);
         } else {
             final int fp = spec.stateFingerprint;
             final boolean stateChanged;
             synchronized (MANEUVER) {
-                final Integer prev = MANEUVER.put(key, fp);
+                final Integer prev = MANEUVER.put(sKey, fp);
                 stateChanged = prev != null && prev != fp;
             }
             shouldVibrate = first || stateChanged;
         }
         final int notifyLevel = shouldVibrate ? 1 : 0;
 
-        // 卡片 id 沿用源通知 id：更新才是替换同一张卡，撤销也才找得到它
-        if (FluidInjector.inject(cl, targetPkg, title, body, spec, sbn.getId(), notifyLevel)) {
-            synchronized (INJECTED_PKG) {
-                INJECTED_PKG.put(key, targetPkg);
-            }
+        if (FluidInjector.inject(cl, targetPkg, title, body, spec, cardId, notifyLevel)) {
             Log.i(TAG, "[BRIDGE] scene=" + spec.sceneName + ", type=" + spec.keyTypes
                     + ", vibrate=" + shouldVibrate
                     + " (first=" + first + ", navMeters=" + spec.navMeters
@@ -404,38 +429,121 @@ final class NotificationBridge {
         return FluidInjector.isWhitelisted(cl, candidate) ? candidate : "com.MobileTicket";
     }
 
-    private static boolean isInjected(StatusBarNotification sbn) {
-        synchronized (INJECTED_PKG) {
-            return INJECTED_PKG.containsKey(keyOf(sbn));
+    /**
+     * 为同一应用/同一场景生成稳定的会话键，确保超级岛刷新更换 {@code sbn.getId()} 或跨阶段切换
+     * （如公交候车 → 乘车 → 到站）时仍复用同一个手表 {@code fluidKey}，展开页原地刷新而不退出。
+     */
+    private static String sessionKeyOf(String targetPkg, FluidTemplateSpec spec, int rawSbnId) {
+        final String scene = spec.sceneName;
+        if ("navigation".equals(scene)) {
+            return targetPkg + ":nav";
         }
+        if ("transit-arrive".equals(scene) || "realtime-vehicle".equals(scene)
+                || "public-transit".equals(scene)) {
+            return targetPkg + ":transit";
+        }
+        if ("delivery-3step".equals(scene) || "express-3step".equals(scene)) {
+            return targetPkg + ":delivery";
+        }
+        if ("taxi-2step".equals(scene) || "bike-2step".equals(scene)) {
+            return targetPkg + ":ride";
+        }
+        if ("travel".equals(scene)) {
+            return targetPkg + ":travel";
+        }
+        if ("access-code".equals(scene)) {
+            return targetPkg + ":code:" + (spec.indicatorText == null ? "" : spec.indicatorText);
+        }
+        return targetPkg + ":common:" + rawSbnId;
     }
 
-    /** 源通知被移除 → 手表上的卡也要撤掉，否则会留一张关不掉的僵尸卡。 */
+    /** 将会话键映射为稳定的正整数卡片 id（与原生随机/递增 sbn_id 隔离）。 */
+    private static int stableCardId(String sessionKey) {
+        return 0x4F000000 | (sessionKey.hashCode() & 0x00FFFFFF);
+    }
+
+    /**
+     * 将源通知绑定到稳定会话，同时取消该会话上待执行的延迟撤销。
+     *
+     * @return 该会话是否为首次创建（用于首次震动判定）
+     */
+    private static boolean bindSession(String sbnKey, String sKey, String targetPkg, int cardId) {
+        final Runnable pending;
+        final boolean first;
+        synchronized (SESSION_SBNS) {
+            pending = PENDING_REMOVES.remove(sKey);
+            Set<String> set = SESSION_SBNS.get(sKey);
+            // 若会话此前无活跃通知且也没有待撤销任务，说明是全新会话；
+            // 若在 1500ms 防抖宽限期内续上（pending != null），视为同一会话续期，不触发首次震动。
+            first = (set == null || set.isEmpty()) && pending == null;
+            if (set == null) {
+                set = new HashSet<>();
+                SESSION_SBNS.put(sKey, set);
+            }
+            set.add(sbnKey);
+            SBN_TO_SESSION.put(sbnKey, new SessionRef(sKey, targetPkg, cardId));
+        }
+        if (pending != null) {
+            MAIN_HANDLER.removeCallbacks(pending);
+        }
+        return first;
+    }
+
+    /** 源通知被移除 → 延迟防抖后再撤掉手表卡片，避免 HyperOS 超级岛“先撤再发”导致手表展开页瞬退。 */
     private static void handleRemoved(ClassLoader cl, StatusBarNotification sbn) {
         final String pkg = sbn.getPackageName();
         if (pkg == null || pkg.isEmpty() || "com.heytap.health".equals(pkg)) {
             return;
         }
-        final String key = keyOf(sbn);
-        final String targetPkg;
-        synchronized (INJECTED_PKG) {
-            targetPkg = INJECTED_PKG.remove(key);
+        final String sbnKey = keyOf(sbn);
+        final SessionRef ref;
+        final boolean sessionEmpty;
+        synchronized (SESSION_SBNS) {
+            ref = SBN_TO_SESSION.remove(sbnKey);
+            if (ref == null) {
+                return;
+            }
+            final Set<String> set = SESSION_SBNS.get(ref.sessionKey);
+            if (set != null) {
+                set.remove(sbnKey);
+            }
+            sessionEmpty = (set == null || set.isEmpty());
+            if (!sessionEmpty) {
+                return;
+            }
+            final Runnable oldPending = PENDING_REMOVES.remove(ref.sessionKey);
+            if (oldPending != null) {
+                MAIN_HANDLER.removeCallbacks(oldPending);
+            }
+            final Runnable removeTask = () -> {
+                final boolean stillEmpty;
+                synchronized (SESSION_SBNS) {
+                    PENDING_REMOVES.remove(ref.sessionKey);
+                    final Set<String> cur = SESSION_SBNS.get(ref.sessionKey);
+                    stillEmpty = (cur == null || cur.isEmpty());
+                    if (stillEmpty) {
+                        SESSION_SBNS.remove(ref.sessionKey);
+                    }
+                }
+                if (!stillEmpty) {
+                    return;
+                }
+                synchronized (LAST_SIG) {
+                    LAST_SIG.remove(ref.sessionKey);
+                }
+                synchronized (MANEUVER) {
+                    MANEUVER.remove(ref.sessionKey);
+                }
+                synchronized (NAV_STATE) {
+                    NAV_STATE.remove(ref.sessionKey);
+                }
+                Log.i(TAG, "[BRIDGE] session removed after debounce: session=" + ref.sessionKey
+                        + ", targetPkg=" + ref.targetPkg + ", cardId=" + ref.cardId);
+                FluidInjector.remove(cl, ref.targetPkg, ref.cardId);
+            };
+            PENDING_REMOVES.put(ref.sessionKey, removeTask);
+            MAIN_HANDLER.postDelayed(removeTask, REMOVE_DEBOUNCE_MS);
         }
-        synchronized (LAST_SIG) {
-            LAST_SIG.remove(key);
-        }
-        synchronized (MANEUVER) {
-            MANEUVER.remove(key);
-        }
-        synchronized (NAV_STATE) {
-            NAV_STATE.remove(key);
-        }
-        if (targetPkg == null) {
-            return;
-        }
-        Log.i(TAG, "[BRIDGE] notification removed: srcPkg=" + pkg + " -> targetPkg=" + targetPkg
-                + ", id=" + sbn.getId());
-        FluidInjector.remove(cl, targetPkg, sbn.getId());
     }
 
     private static String keyOf(StatusBarNotification sbn) {
@@ -443,14 +551,10 @@ final class NotificationBridge {
     }
 
     /**
-     * 是否与上一次注入的内容完全一样。
-     *
-     * <p>导航类通知几秒钟就更新一次正文；以前的实现用「10 秒时间窗」去重，
-     * 把真正的更新也一起丢了 —— 手表上表现为「内容永远不变」。
-     * 现在只按内容签名去重：内容变了就放行，内容没变则不必重复推。
+     * 是否与上一次注入的内容完全一样（按稳定会话键去重）。
      */
-    private static boolean isDuplicate(StatusBarNotification sbn, String title, String body) {
-        final String key = keyOf(sbn);
+    private static boolean isDuplicate(String sessionKey, StatusBarNotification sbn,
+                                       String title, String body) {
         // 把 HyperOS 焦点通知 JSON / ticker / 图片对象哈希一并纳入去重签名：
         // 百度/高德换转向箭头时常复用同一个 pic key 名但替换了 miui.focus.pics 里的 Icon/Bitmap，
         // 若不把 pics 纳入签名就会把转向箭头切换当成重复通知丢掉！
@@ -466,10 +570,10 @@ final class NotificationBridge {
                 + '\u0001' + (focusTicker == null ? "" : focusTicker)
                 + '\u0001' + picsSig;
         synchronized (LAST_SIG) {
-            if (sig.equals(LAST_SIG.get(key))) {
+            if (sig.equals(LAST_SIG.get(sessionKey))) {
                 return true;
             }
-            LAST_SIG.put(key, sig);
+            LAST_SIG.put(sessionKey, sig);
             if (LAST_SIG.size() > 256) {
                 LAST_SIG.clear();
             }
