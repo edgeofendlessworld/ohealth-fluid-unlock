@@ -51,6 +51,7 @@ final class BaiduTransitBridge {
     private static final int GUIDE_CARD_ID = 0x54524E53;
     private static final long ACTIVE_TIMEOUT_MS = 120_000L;
     private static final long ONGOING_REMOVED_GRACE_MS = 1_500L;
+    private static final long CAR_PUSH_COALESCE_MS = 900L;
     private static final long RIDING_PRIORITY_MS = 20_000L;
     private static final long CAR_TRAFFIC_TTL_MS = 15_000L;
 
@@ -58,6 +59,8 @@ final class BaiduTransitBridge {
     private static volatile ClassLoader sClassLoader;
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static Runnable sRemovalGraceTask;
+    private static Runnable sCarCoalesceTask;
+    private static long sLastCarPushMs = 0L;
 
     private static final Object LOCK = new Object();
     private static final TransitSession sBusSession = new TransitSession();
@@ -314,6 +317,13 @@ final class BaiduTransitBridge {
         }
     }
 
+    private static void cancelCarCoalesce() {
+        if (sCarCoalesceTask != null) {
+            MAIN_HANDLER.removeCallbacks(sCarCoalesceTask);
+            sCarCoalesceTask = null;
+        }
+    }
+
     private static boolean tryRegisterReceiver(XposedModule xp) {
         final Context ctx = FluidInjector.appContext();
         if (ctx == null) {
@@ -439,6 +449,8 @@ final class BaiduTransitBridge {
 
     private static void removeGuideCard(ClassLoader cl, String reason) {
         cancelRemovalGrace();
+        cancelCarCoalesce();
+        sLastCarPushMs = 0L;
         final boolean wasInjected = sCardInjected;
         sCardInjected = false;
         sActiveScene = "";
@@ -621,15 +633,19 @@ final class BaiduTransitBridge {
         sNavSession.trafficCountdown = countdown;
         sNavSession.trafficUpdatedMs = System.currentTimeMillis();
 
-        // 红绿灯倒计时每秒变化时，若当前正处于驾车导航且车停在路口未触发 ExtCarGuideInfo 更新，
-        // 主动用最近一次驾车导航数据静默重绘卡片，确保手表上红绿灯秒数实时跳动。
+        // 红绿灯倒计时变化时，若当前正处于驾车导航，合并到驾车推卡节流窗口内重绘，
+        // 避免 ExtCarGuideInfo 与 ExtCarTrafficInfo 毫秒级连发压爆手表指示窗刷新队列。
         if (changed && BaiduTransitHook.SCENE_CAR.equals(sActiveScene)
                 && sNavSession.lastCarRoot != null) {
-            handleCarBroadcast(cl, sNavSession.lastCarRoot);
+            handleCarBroadcast(cl, sNavSession.lastCarRoot, false);
         }
     }
 
     private static void handleCarBroadcast(ClassLoader cl, JSONObject root) {
+        handleCarBroadcast(cl, root, false);
+    }
+
+    private static void handleCarBroadcast(ClassLoader cl, JSONObject root, boolean fromCoalesce) {
         final String mainNavInfo = root.optString("mainNavInfo", "").trim();
         final String subNavInfo = root.optString("subNavInfo", "").trim();
         final String distance = root.optString("distance", "").trim();
@@ -722,6 +738,34 @@ final class BaiduTransitBridge {
         final String renderSig = "car|" + line1 + "|" + line2 + "|" + remainSummary
                 + "|" + sNavSession.lastProgress + "|" + redSec
                 + "|" + (turnImage.isEmpty() ? "" : turnImage.hashCode());
+
+        // 驾车模式下 ExtCarGuideInfo 与 ExtCarTrafficInfo 双流并行，若距上次推卡不足 900ms 且
+        // 非首卡/非转向变化/非偏航，则合并到下一拍单次推送，防止高频连发导致手表指示窗刷新堵塞。
+        final boolean urgent = !sCardInjected
+                || !BaiduTransitHook.SCENE_CAR.equals(sActiveScene)
+                || !sNavSession.hasState
+                || angle != sNavSession.lastAngle
+                || offRoute;
+        final long now = System.currentTimeMillis();
+        final long elapsed = now - sLastCarPushMs;
+        if (!fromCoalesce && !urgent && sLastCarPushMs > 0L && elapsed < CAR_PUSH_COALESCE_MS) {
+            if (sCarCoalesceTask == null) {
+                final long delay = Math.max(80L, CAR_PUSH_COALESCE_MS - elapsed);
+                sCarCoalesceTask = () -> {
+                    synchronized (LOCK) {
+                        sCarCoalesceTask = null;
+                        if (BaiduTransitHook.SCENE_CAR.equals(sActiveScene)
+                                && sNavSession.lastCarRoot != null) {
+                            handleCarBroadcast(cl, sNavSession.lastCarRoot, true);
+                        }
+                    }
+                };
+                MAIN_HANDLER.postDelayed(sCarCoalesceTask, delay);
+            }
+            return;
+        }
+        cancelCarCoalesce();
+        sLastCarPushMs = now;
         pushNavCard(cl, BaiduTransitHook.SCENE_CAR, line1,
                 line2.isEmpty() ? remainSummary : line2, spec,
                 angle, meters, offRoute, renderSig);
@@ -747,16 +791,8 @@ final class BaiduTransitBridge {
         }
 
         final String turnLabel = FluidTemplateRouter.turnLabel(turnSearchText);
-        final String baseIndicator = !distText.isEmpty() ? shortStr(distText, 8)
+        spec.indicatorText = !distText.isEmpty() ? shortStr(distText, 8)
                 : (!turnLabel.isEmpty() ? turnLabel : shortStr(line1, 6));
-        // 手表端 Le6/w#l 仅比较主指示文案 B (Lb6/c.e) 是否变化来判定 contentChanged，
-        // 停车等红灯时 B（如 "1.3公里"）静止不变、仅 B0（如 "6秒"→"5秒"）在变；
-        // 在红灯读秒期间为 B 交替追加不可见零宽空格 \u200B（视觉 0px 无变化），
-        // 确保 OPPO 健康 Ljg0/f#m（updateIndicator=2）与手表端 Le6/w#l（contentChanged=true）
-        // 每秒都识别到内容变化并立即重绘展开指示窗。
-        spec.indicatorText = (!baseIndicator.isEmpty() && redLightSeconds > 0 && (redLightSeconds & 1) == 1)
-                ? (baseIndicator + "\u200B")
-                : baseIndicator;
         if (!spec.indicatorText.isEmpty()) {
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         }
@@ -940,7 +976,8 @@ final class BaiduTransitBridge {
             sActiveScene = scene;
             sNavSession.lastRenderSig = renderSig;
             Log.i(TAG, "[BAIDU_GUIDE_BRIDGE] pushed scene=" + spec.sceneName
-                    + ", title=" + title + ", vibrate=" + shouldVibrate
+                    + ", title=" + title + ", B=" + spec.indicatorText
+                    + ", B0=" + spec.indicatorRightText + ", vibrate=" + shouldVibrate
                     + " (meters=" + meters + ", bucket=" + bucket + ")");
         }
     }

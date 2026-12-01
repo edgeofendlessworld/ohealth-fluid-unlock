@@ -151,7 +151,9 @@ final class FluidInjector {
         //    仅由场景按需显式指定（如导航转向箭头），收起后的简略视窗继续通过 A1 展示应用 logo）
         final ArrayList<Bundle> imageItems = new ArrayList<>(spec.images.size() + 1);
         for (FluidTemplateSpec.ImageItem img : spec.images) {
-            imageItems.add(imageItem(img.level, img.bytes, img.square, null));
+            final String md5 = (img.bytes != null && img.bytes.length > 0)
+                    ? OHealthCompat.md5Hex(img.bytes) : null;
+            imageItems.add(imageItem(img.level, img.bytes, img.square, md5));
         }
         if (spec.process != null && spec.process.d12Bytes != null && spec.process.d12Bytes.length > 0) {
             final String d12Md5 = OHealthCompat.md5Hex(spec.process.d12Bytes);
