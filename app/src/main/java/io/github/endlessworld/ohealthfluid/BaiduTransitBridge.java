@@ -8,6 +8,8 @@ import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Base64;
 import android.util.Log;
 
@@ -48,11 +50,17 @@ final class BaiduTransitBridge {
     /** 专用于百度地图结构化实时引导的稳定卡片 id（全场景复用单卡，避免残留双卡）。 */
     private static final int GUIDE_CARD_ID = 0x54524E53;
     private static final long ACTIVE_TIMEOUT_MS = 120_000L;
+    private static final long NAV_WATCHDOG_MS = 45_000L;
+    private static final long BUS_WATCHDOG_MS = 120_000L;
+    private static final long ONGOING_REMOVED_GRACE_MS = 1_500L;
     private static final long RIDING_PRIORITY_MS = 20_000L;
     private static final long CAR_TRAFFIC_TTL_MS = 15_000L;
 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
     private static volatile ClassLoader sClassLoader;
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static Runnable sWatchdogTask;
+    private static Runnable sRemovalGraceTask;
 
     private static final Object LOCK = new Object();
     private static final TransitSession sBusSession = new TransitSession();
@@ -180,12 +188,13 @@ final class BaiduTransitBridge {
         int initialRemainMeters = -1;
         int lastProgress = 0;
 
-        // 驾车实时红绿灯缓存 + 最近一次驾车导航原始 JSON（红绿灯每秒倒计时刷新时原地重绘卡片）
+        // 实时红绿灯缓存（驾车 / 步行 / 骑行共用）+ 最近一次导航原始 JSON（红绿灯秒数刷新时原地重绘）
         int trafficDir = -1;
         int trafficColor = -1;
         int trafficCountdown = -1;
         long trafficUpdatedMs = 0L;
         JSONObject lastCarRoot = null;
+        JSONObject lastWalkRoot = null;
 
         // 缓存最近一次解码的 Base64 图标，避免每帧重复解码
         String lastIconBase64 = "";
@@ -206,6 +215,7 @@ final class BaiduTransitBridge {
             trafficCountdown = -1;
             trafficUpdatedMs = 0L;
             lastCarRoot = null;
+            lastWalkRoot = null;
             lastIconBase64 = "";
             lastIconPng = null;
         }
@@ -221,6 +231,15 @@ final class BaiduTransitBridge {
             }
             final String d = trafficDirLabel(trafficDir);
             return d + c + "灯" + trafficCountdown + "秒";
+        }
+
+        /** 若当前处于有效红灯（color==1）倒计时，返回剩余秒数，否则返回 0。 */
+        int activeRedLightSeconds() {
+            if (trafficColor != 1 || trafficCountdown <= 0
+                    || (System.currentTimeMillis() - trafficUpdatedMs) > CAR_TRAFFIC_TTL_MS) {
+                return 0;
+            }
+            return trafficCountdown;
         }
     }
 
@@ -262,6 +281,68 @@ final class BaiduTransitBridge {
     static boolean isActive() {
         final long ts = sLastActiveMs;
         return ts > 0L && (System.currentTimeMillis() - ts) < ACTIVE_TIMEOUT_MS;
+    }
+
+    /**
+     * 当系统通知栏移除百度地图的常驻/前台导航通知时调用（典型场景：用户在后台划掉或强停百度地图）。
+     * 等待短暂宽限期（1.5s），若期间未再收到任何百度地图新广播，则立即撤掉手表流体云卡片，避免残留僵尸卡。
+     */
+    static void onBaiduOngoingNotificationRemoved(ClassLoader cl) {
+        final long removedAt = System.currentTimeMillis();
+        synchronized (LOCK) {
+            if (!sCardInjected) {
+                return;
+            }
+            if (sRemovalGraceTask != null) {
+                MAIN_HANDLER.removeCallbacks(sRemovalGraceTask);
+            }
+            final ClassLoader targetCl = cl != null ? cl : sClassLoader;
+            sRemovalGraceTask = () -> {
+                synchronized (LOCK) {
+                    sRemovalGraceTask = null;
+                    if (sCardInjected && sLastActiveMs <= removedAt) {
+                        sBusSession.reset();
+                        sNavSession.reset();
+                        sCruiseSession.reset();
+                        removeGuideCard(targetCl, "baidu-app-closed");
+                    }
+                }
+            };
+            MAIN_HANDLER.postDelayed(sRemovalGraceTask, ONGOING_REMOVED_GRACE_MS);
+        }
+    }
+
+    private static void armWatchdog(ClassLoader cl, String scene) {
+        if (sWatchdogTask != null) {
+            MAIN_HANDLER.removeCallbacks(sWatchdogTask);
+        }
+        final long timeoutMs = BaiduTransitHook.SCENE_BUS.equals(scene)
+                ? BUS_WATCHDOG_MS : NAV_WATCHDOG_MS;
+        final long armedAt = System.currentTimeMillis();
+        sWatchdogTask = () -> {
+            synchronized (LOCK) {
+                sWatchdogTask = null;
+                if (sCardInjected && (System.currentTimeMillis() - sLastActiveMs) >= timeoutMs - 1000L
+                        && sLastActiveMs <= armedAt) {
+                    sBusSession.reset();
+                    sNavSession.reset();
+                    sCruiseSession.reset();
+                    removeGuideCard(cl, "watchdog-timeout(" + scene + ")");
+                }
+            }
+        };
+        MAIN_HANDLER.postDelayed(sWatchdogTask, timeoutMs);
+    }
+
+    private static void cancelWatchdog() {
+        if (sWatchdogTask != null) {
+            MAIN_HANDLER.removeCallbacks(sWatchdogTask);
+            sWatchdogTask = null;
+        }
+        if (sRemovalGraceTask != null) {
+            MAIN_HANDLER.removeCallbacks(sRemovalGraceTask);
+            sRemovalGraceTask = null;
+        }
     }
 
     private static boolean tryRegisterReceiver(XposedModule xp) {
@@ -330,6 +411,9 @@ final class BaiduTransitBridge {
                     case BaiduTransitHook.SCENE_WALK:
                         handleWalkBikeBroadcast(cl, new JSONObject(json));
                         return;
+                    case BaiduTransitHook.SCENE_WALK_TRAFFIC:
+                        handleWalkTrafficBroadcast(cl, new JSONObject(json));
+                        return;
                     case BaiduTransitHook.SCENE_CAR:
                         handleCarBroadcast(cl, new JSONObject(json));
                         return;
@@ -354,6 +438,13 @@ final class BaiduTransitBridge {
     // ==================================================================
 
     private static void handleSceneEnd(ClassLoader cl, String subscribeValue) {
+        if (BaiduTransitHook.END_ALL.equals(subscribeValue)) {
+            sBusSession.reset();
+            sNavSession.reset();
+            sCruiseSession.reset();
+            removeGuideCard(cl, "service-destroy");
+            return;
+        }
         final String endedScene;
         if (BaiduTransitHook.SUBSCRIBE_BUS.equals(subscribeValue)) {
             endedScene = BaiduTransitHook.SCENE_BUS;
@@ -381,11 +472,12 @@ final class BaiduTransitBridge {
     }
 
     private static void removeGuideCard(ClassLoader cl, String reason) {
+        cancelWatchdog();
         final boolean wasInjected = sCardInjected;
         sCardInjected = false;
         sActiveScene = "";
         sLastActiveMs = 0L;
-        if (wasInjected) {
+        if (wasInjected && cl != null) {
             FluidInjector.remove(cl, BaiduTransitHook.BAIDU_MAP_PKG, GUIDE_CARD_ID);
             Log.i(TAG, "[BAIDU_GUIDE_BRIDGE] removed card (" + reason + ")");
         }
@@ -452,8 +544,27 @@ final class BaiduTransitBridge {
     }
 
     // ==================================================================
-    // 场景 2：步行 / 骑行（ExtGuideInfo）— 原生 2 段进度条样式
+    // 场景 2：步行 / 骑行（ExtGuideInfo + WNaviGuidance 红绿灯读秒）
     // ==================================================================
+
+    private static void handleWalkTrafficBroadcast(ClassLoader cl, JSONObject root) {
+        final int showType = root.optInt("showType", 1);
+        final int status = root.optInt("lightStatus", -1);
+        final int dir = root.optInt("lightType", -1);
+        final int countdown = showType == 0 ? 0 : root.optInt("countDown", -1);
+        final boolean changed = dir != sNavSession.trafficDir
+                || status != sNavSession.trafficColor
+                || countdown != sNavSession.trafficCountdown;
+        sNavSession.trafficDir = dir;
+        sNavSession.trafficColor = status;
+        sNavSession.trafficCountdown = countdown;
+        sNavSession.trafficUpdatedMs = System.currentTimeMillis();
+
+        if (changed && BaiduTransitHook.SCENE_WALK.equals(sActiveScene)
+                && sNavSession.lastWalkRoot != null) {
+            handleWalkBikeBroadcast(cl, sNavSession.lastWalkRoot);
+        }
+    }
 
     private static void handleWalkBikeBroadcast(ClassLoader cl, JSONObject root) {
         final String guideInfo = root.optString("guideInfo", "").trim();
@@ -475,15 +586,19 @@ final class BaiduTransitBridge {
             sNavSession.reset();
             sNavSession.mode = mode;
         }
-
+        sNavSession.lastWalkRoot = root;
         sLastActiveMs = System.currentTimeMillis();
 
         // 按手表原生导航卡片双行拆分：
         //   B1 = 距离 + 转向动作（如 "23米后左转"）
-        //   C1/C2 = 目标道路/补充指引（如 "到马路斜对面" / "进入中关村大街"）
+        //   C1/C2 = 目标道路/补充指引（如 "到马路斜对面" / "进入中关村大街 · 红灯25秒"）
         final String[] lines = splitNavTwoLines(nextDisInfo, guideInfo);
         final String line1 = lines[0];
-        final String line2 = lines[1];
+        String line2 = lines[1];
+        final String trafficText = sNavSession.activeTrafficSummary();
+        if (!trafficText.isEmpty()) {
+            line2 = line2.isEmpty() ? trafficText : (line2 + " · " + trafficText);
+        }
 
         // 底部进度条左侧文案：剩余距离 + 剩余时间（如 "剩余2km，约9分钟"）
         final String remainSummary = buildRemainSummary(disInfo, timeInfo, isBike ? "骑行导航中" : "步行导航中");
@@ -525,6 +640,7 @@ final class BaiduTransitBridge {
         final byte[] arrowPng = decodeOrFallbackArrow(iconBase64, guideInfo.isEmpty() ? line1 : guideInfo);
         final byte[] appIcon = FluidInjector.appIconPng(BaiduTransitHook.BAIDU_MAP_PKG);
 
+        final int redSec = sNavSession.activeRedLightSeconds();
         final FluidTemplateSpec spec = build2NodeNavSpec(
                 isBike ? "baidu-bike" : "baidu-walk",
                 mode,
@@ -536,11 +652,13 @@ final class BaiduTransitBridge {
                 arrowPng,
                 appIcon,
                 progress,
-                0xFF2B8CFF
+                0xFF2B8CFF,
+                redSec
         );
 
         final String renderSig = mode + "|" + line1 + "|" + line2 + "|" + remainSummary
-                + "|" + progress + "|" + (iconBase64.isEmpty() ? "" : iconBase64.hashCode());
+                + "|" + progress + "|" + redSec
+                + "|" + (iconBase64.isEmpty() ? "" : iconBase64.hashCode());
         pushNavCard(cl, BaiduTransitHook.SCENE_WALK, line1,
                 line2.isEmpty() ? remainSummary : line2, spec,
                 angle, meters, offRoute, renderSig);
@@ -644,6 +762,7 @@ final class BaiduTransitBridge {
         final byte[] arrowPng = decodeOrFallbackArrow(turnImage, maneuverText);
         final byte[] appIcon = FluidInjector.appIconPng(BaiduTransitHook.BAIDU_MAP_PKG);
 
+        final int redSec = sNavSession.activeRedLightSeconds();
         final FluidTemplateSpec spec = build2NodeNavSpec(
                 "baidu-car",
                 "car",
@@ -655,11 +774,13 @@ final class BaiduTransitBridge {
                 arrowPng,
                 appIcon,
                 sNavSession.lastProgress,
-                0xFF2B8CFF
+                0xFF2B8CFF,
+                redSec
         );
 
         final String renderSig = "car|" + line1 + "|" + line2 + "|" + remainSummary
-                + "|" + sNavSession.lastProgress + "|" + (turnImage.isEmpty() ? "" : turnImage.hashCode());
+                + "|" + sNavSession.lastProgress + "|" + redSec
+                + "|" + (turnImage.isEmpty() ? "" : turnImage.hashCode());
         pushNavCard(cl, BaiduTransitHook.SCENE_CAR, line1,
                 line2.isEmpty() ? remainSummary : line2, spec,
                 angle, meters, offRoute, renderSig);
@@ -675,7 +796,8 @@ final class BaiduTransitBridge {
                                                        String remainSummary,
                                                        String distText, String turnSearchText,
                                                        byte[] arrowPng, byte[] appIcon,
-                                                       int progress, int accentColor) {
+                                                       int progress, int accentColor,
+                                                       int redLightSeconds) {
         final FluidTemplateSpec spec = new FluidTemplateSpec(sceneName, "center:common");
         spec.addText("B1", line1, 0xFFFFFFFF, 0);
         if (!line2.isEmpty()) {
@@ -688,6 +810,10 @@ final class BaiduTransitBridge {
                 : (!turnLabel.isEmpty() ? turnLabel : shortStr(line1, 6));
         if (!spec.indicatorText.isEmpty()) {
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+        }
+        // 红灯倒计时：在手表桌面指示窗详细展开右侧（B0）附加醒目的红色秒数
+        if (redLightSeconds > 0) {
+            spec.addText("B0", redLightSeconds + "秒", 0xFFFF4D4F, 0);
         }
 
         // 详细弧形视窗与简略视窗优先显示真实转向箭头，不前置应用 logo
@@ -830,6 +956,7 @@ final class BaiduTransitBridge {
             sActiveScene = BaiduTransitHook.SCENE_CRUISE;
             sCruiseSession.lastRenderSig = renderSig;
             sCruiseSession.vibrated = true;
+            armWatchdog(cl, BaiduTransitHook.SCENE_CRUISE);
             Log.i(TAG, "[BAIDU_GUIDE_BRIDGE] pushed cruise: " + mainText
                     + ", vibrate=" + (notifyLevel == 1));
         }
@@ -846,6 +973,7 @@ final class BaiduTransitBridge {
                                     String renderSig) {
         if (renderSig.equals(sNavSession.lastRenderSig)
                 && sCardInjected && scene.equals(sActiveScene)) {
+            armWatchdog(cl, scene);
             return;
         }
         final boolean first = !sCardInjected || !scene.equals(sActiveScene);
@@ -861,6 +989,7 @@ final class BaiduTransitBridge {
             sCardInjected = true;
             sActiveScene = scene;
             sNavSession.lastRenderSig = renderSig;
+            armWatchdog(cl, scene);
             Log.i(TAG, "[BAIDU_GUIDE_BRIDGE] pushed scene=" + spec.sceneName
                     + ", title=" + title + ", vibrate=" + shouldVibrate
                     + " (meters=" + meters + ", bucket=" + bucket + ")");
@@ -1279,7 +1408,8 @@ final class BaiduTransitBridge {
                 arrowPng,
                 appIcon,
                 (s.isFinalStep && s.isEndPoint) ? 100 : 0,
-                0xFF2B8CFF
+                0xFF2B8CFF,
+                0
         );
         final int vibFp = (s.isFinalStep && s.isEndPoint) ? 8200 : 8100;
         injectBusIfChanged(cl, s, line1, line2, spec, vibFp);
@@ -1346,6 +1476,7 @@ final class BaiduTransitBridge {
                 + "|" + s.remainStations + "|" + s.rtRemainStations + "|" + s.stepIndex;
         if (renderSig.equals(s.lastRenderSig)
                 && sCardInjected && BaiduTransitHook.SCENE_BUS.equals(sActiveScene)) {
+            armWatchdog(cl, BaiduTransitHook.SCENE_BUS);
             return;
         }
         final boolean first = !sCardInjected || !BaiduTransitHook.SCENE_BUS.equals(sActiveScene);
@@ -1361,6 +1492,7 @@ final class BaiduTransitBridge {
             sActiveScene = BaiduTransitHook.SCENE_BUS;
             s.lastVibFp = vibFp;
             s.lastRenderSig = renderSig;
+            armWatchdog(cl, BaiduTransitHook.SCENE_BUS);
             Log.i(TAG, "[BAIDU_GUIDE_BRIDGE] pushed scene=" + spec.sceneName
                     + ", title=" + title + ", vibrate=" + (notifyLevel == 1)
                     + " (step=" + s.stepIndex + ", remain=" + s.remainStations

@@ -478,6 +478,16 @@ final class NotificationBridge {
         if (pkg == null || pkg.isEmpty() || "com.heytap.health".equals(pkg)) {
             return;
         }
+        // 百度地图非打车场景由 BaiduTransitBridge 直接推卡：当百度地图被划掉/强杀时，
+        // 进程不会走 v0#O 结束回调，但系统会立刻移除百度地图的常驻导航通知，借此即时触发撤卡。
+        if (BaiduTransitHook.BAIDU_MAP_PKG.equals(pkg)) {
+            final Notification n = sbn.getNotification();
+            final boolean ongoing = n != null && ((n.flags & Notification.FLAG_ONGOING_EVENT) != 0
+                    || (n.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0);
+            if (ongoing) {
+                BaiduTransitBridge.onBaiduOngoingNotificationRemoved(cl);
+            }
+        }
         final String key = keyOf(sbn);
         final String targetPkg;
         synchronized (INJECTED_PKG) {
