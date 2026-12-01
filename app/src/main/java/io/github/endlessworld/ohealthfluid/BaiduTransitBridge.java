@@ -444,6 +444,7 @@ final class BaiduTransitBridge {
 
     private static void removeGuideCard(ClassLoader cl, String reason) {
         cancelRemovalGrace();
+        FluidInjector.sRedLightTickActive = false;
         final boolean wasInjected = sCardInjected;
         sCardInjected = false;
         sActiveScene = "";
@@ -519,10 +520,16 @@ final class BaiduTransitBridge {
     // ==================================================================
 
     private static void handleWalkTrafficBroadcast(ClassLoader cl, JSONObject root) {
-        final int showType = root.optInt("showType", 1);
-        final int status = root.optInt("lightStatus", -1);
-        final int dir = root.optInt("lightType", -1);
-        final int countdown = showType == 0 ? 0 : root.optInt("countDown", -1);
+        final int showType = root.optInt("showType", -1);
+        final int status = root.has("lightStatus")
+                ? root.optInt("lightStatus", -1)
+                : root.optInt("color", -1);
+        final int dir = root.has("lightType")
+                ? root.optInt("lightType", -1)
+                : root.optInt("direction", -1);
+        final int countdown = root.has("countDown")
+                ? root.optInt("countDown", -1)
+                : root.optInt("countdownTime", -1);
         final boolean changed = dir != sNavSession.trafficDir
                 || status != sNavSession.trafficColor
                 || countdown != sNavSession.trafficCountdown;
@@ -531,6 +538,11 @@ final class BaiduTransitBridge {
         sNavSession.trafficCountdown = countdown;
         sNavSession.trafficUpdatedMs = System.currentTimeMillis();
 
+        if (changed) {
+            Log.i(TAG, "[BAIDU_GUIDE_BRIDGE] walk_traffic: showType=" + showType
+                    + ", status=" + status + ", dir=" + dir + ", countdown=" + countdown
+                    + ", activeScene=" + sActiveScene);
+        }
         if (changed && BaiduTransitHook.SCENE_WALK.equals(sActiveScene)
                 && sNavSession.lastWalkRoot != null) {
             handleWalkBikeBroadcast(cl, sNavSession.lastWalkRoot);
@@ -782,18 +794,15 @@ final class BaiduTransitBridge {
         if (!spec.indicatorText.isEmpty()) {
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         }
-        // 红灯倒计时：在手表桌面指示窗详细展开右侧（B0）附加醒目红色 MM:SS 倒计时，
-        // 并写入手表原生 KEY_COUNT_TIME，让手表本地 La7/m 定时器在展开态每秒原地自动刷新，
-        // 无需收缩再展开！
+        // 红灯倒计时：在手表桌面指示窗详细展开右侧（B0）附加醒目红色秒数（仅显示秒，如 "25秒"）
         if (redLightSeconds > 0) {
-            final int mins = redLightSeconds / 60;
-            final int secs = redLightSeconds % 60;
-            final String mmss = String.format(java.util.Locale.US, "%02d:%02d", mins, secs);
-            spec.addText("B0", mmss, 0xFFFF4D4F, 0);
-            spec.indicatorRightText = mmss;
+            final String secStr = redLightSeconds + "秒";
+            spec.addText("B0", secStr, 0xFFFF4D4F, 0);
+            spec.indicatorRightText = secStr;
             spec.indicatorRightColor = 0xFFFF4D4F;
-            spec.countDownTargetMs = System.currentTimeMillis() + redLightSeconds * 1000L;
-            spec.countDownStart = false;
+            FluidInjector.sRedLightTickActive = true;
+        } else {
+            FluidInjector.sRedLightTickActive = false;
         }
 
         // 详细弧形视窗与简略视窗优先显示真实转向箭头，不前置应用 logo

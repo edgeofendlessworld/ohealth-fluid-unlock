@@ -55,6 +55,9 @@ final class FluidInjector {
      */
     static final String NOTIFY_LEVEL_KEY = "ohealth_notify_level";
 
+    /** 红灯秒数倒计时活跃标记：用于引导 6.11.10+ 交替翻转 updateIndicator 触发手表展开指示窗原地重绘。 */
+    static volatile boolean sRedLightTickActive = false;
+
     private FluidInjector() {
     }
 

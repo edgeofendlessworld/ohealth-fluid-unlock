@@ -95,6 +95,14 @@ final class BaiduTransitHook {
             "com.baidu.walknavi.WNavigator";
     private static final String CLS_WALK_GUIDANCE =
             "jr2.a";
+    private static final String CLS_JNI_GUIDANCE_CONTROL =
+            "com.baidu.walknavi.jni.JNIGuidanceControl";
+    private static final String CLS_SWITCH_BIKE_UI =
+            "com.baidu.bikenavi.ui.SwitchBikeUiController";
+    private static final String CLS_SWITCH_WALK_UI =
+            "com.baidu.walknavi.ui.SwitchWalkUiController";
+    private static final String CLS_WALK_BT_MANAGER =
+            "com.baidu.walknavi.ui.bluetooth.WalkBluetoothManager";
 
     private static final int MAX_JSON_LEN = 380_000;
 
@@ -106,6 +114,11 @@ final class BaiduTransitHook {
     private static volatile boolean sWalkTrafficLightEnabled = false;
     private static volatile Method sWalkGetTrafficMethod;
     private static volatile Method sWalkSetTrafficMethod;
+    private static volatile Object sJniGuidanceInstance;
+    private static volatile long sJniGuidanceHandle = 0L;
+    private static volatile Method sJniSetTrafficMethod;
+    private static volatile Method sJniGetTrafficMethod;
+    private static volatile Method sJniGetTrafficUpdateMethod;
     private static volatile String sLastWalkTrafficJson = "";
 
     private BaiduTransitHook() {
@@ -396,12 +409,20 @@ final class BaiduTransitHook {
 
     /**
      * 步行/骑行红绿灯读秒：
-     * 1) Hook {@code setEnableTrafficLightOutData(boolean)}：步行/骑行导航活跃期间阻止 {@code Lor/b}
-     *    因未连蓝牙手表而把开关改回 {@code false}；
-     * 2) Hook {@code getTrafficLightOutData()} 实时捕获引擎回调 JSON，同时在每次 {@code v0#b0}
-     *    更新时主动兜底拉取一次。
+     * 1) 直接 Hook 不混淆的原生 JNI 入口 {@code JNIGuidanceControl}：
+     *    - {@code prepareRouteGuide(long)} / {@code startRouteGuide(long)}：导航引擎启动前/后立即调用
+     *      {@code setEnableTrafficLightOutData(handle, true)} 并缓存原生句柄；
+     *    - {@code setEnableTrafficLightOutData(long, boolean)}：阻止 {@code Lor/b} 在未连百度蓝牙手表时
+     *      把它改回 {@code false}（不再受 {@code sWalkNavActive} 竞态或跨进程影响）；
+     *    - {@code getTrafficLightOutData(long)}：实时捕获引擎返回的红绿灯 JSON 并广播给 OPPO 健康；
+     *    - {@code stopRouteGuide(long)}：导航停止时清理句柄与状态；
+     * 2) 同时兼容保留 {@code WNaviGuidance} ({@code jr2.a#x0}/{@code a0}) 与
+     *    {@code SwitchBikeUiController}/{@code SwitchWalkUiController}/{@code WalkBluetoothManager#initNaviData}
+     *    的拦截与兜底拉取。
      */
     private static void hookWalkBikeTrafficLight(ClassLoader cl, String proc, XposedModule xp) {
+        hookJniWalkTrafficLight(cl, proc, xp);
+
         final Method getM = resolveMethod(cl, CLS_WALK_GUIDANCE, "a0", "walk_get_traffic");
         final Method setM = resolveMethod(cl, CLS_WALK_GUIDANCE, "x0", "walk_set_traffic", boolean.class);
         sWalkGetTrafficMethod = getM;
@@ -411,14 +432,14 @@ final class BaiduTransitHook {
             try {
                 xp.hook(setM).intercept(chain -> {
                     final Object arg0 = chain.getArg(0);
-                    if (sWalkNavActive && Boolean.FALSE.equals(arg0)) {
+                    if (Boolean.FALSE.equals(arg0)) {
                         return chain.proceed(new Object[]{true});
                     }
                     return chain.proceed();
                 });
                 xp.log(Log.INFO, TAG, "[BAIDU_GUIDE] [" + proc + "] hooked "
                         + setM.getDeclaringClass().getSimpleName() + "#" + setM.getName()
-                        + "(boolean) (keep enabled during walk/bike)");
+                        + "(boolean) -> always true");
             } catch (Throwable t) {
                 xp.log(Log.WARN, TAG, "[BAIDU_GUIDE] hook setEnableTrafficLightOutData failed: " + t);
             }
@@ -444,6 +465,134 @@ final class BaiduTransitHook {
                 xp.log(Log.WARN, TAG, "[BAIDU_GUIDE] hook getTrafficLightOutData failed: " + t);
             }
         }
+
+        hookInitNaviData(cl, CLS_SWITCH_BIKE_UI, proc, xp);
+        hookInitNaviData(cl, CLS_SWITCH_WALK_UI, proc, xp);
+        hookInitNaviData(cl, CLS_WALK_BT_MANAGER, proc, xp);
+    }
+
+    private static void hookJniWalkTrafficLight(ClassLoader cl, String proc, XposedModule xp) {
+        try {
+            final Class<?> jniCls = findClassOrNull(CLS_JNI_GUIDANCE_CONTROL, cl);
+            if (jniCls == null) {
+                return;
+            }
+            final Method jniSet = jniCls.getDeclaredMethod(
+                    "setEnableTrafficLightOutData", long.class, boolean.class);
+            jniSet.setAccessible(true);
+            sJniSetTrafficMethod = jniSet;
+
+            final Method jniGet = jniCls.getDeclaredMethod("getTrafficLightOutData", long.class);
+            jniGet.setAccessible(true);
+            sJniGetTrafficMethod = jniGet;
+
+            try {
+                final Method jniGetUpd = jniCls.getDeclaredMethod(
+                        "getTrafficLightOutDataUpdateContent", long.class);
+                jniGetUpd.setAccessible(true);
+                sJniGetTrafficUpdateMethod = jniGetUpd;
+            } catch (Throwable ignored) {
+            }
+
+            xp.hook(jniSet).intercept(chain -> {
+                final Object self = chain.getThisObject();
+                final Object hObj = chain.getArg(0);
+                final Object enObj = chain.getArg(1);
+                if (self != null && hObj instanceof Long && (Long) hObj != 0L) {
+                    sJniGuidanceInstance = self;
+                    sJniGuidanceHandle = (Long) hObj;
+                }
+                if (Boolean.FALSE.equals(enObj)) {
+                    return chain.proceed(new Object[]{hObj, true});
+                }
+                return chain.proceed();
+            });
+
+            xp.hook(jniGet).intercept(chain -> {
+                final Object self = chain.getThisObject();
+                final Object hObj = chain.getArg(0);
+                if (self != null && hObj instanceof Long && (Long) hObj != 0L) {
+                    sJniGuidanceInstance = self;
+                    sJniGuidanceHandle = (Long) hObj;
+                }
+                final Object ret = chain.proceed();
+                if (ret instanceof String) {
+                    dispatchWalkTrafficJson((String) ret, proc, xp);
+                }
+                return ret;
+            });
+
+            for (String startName : new String[]{"prepareRouteGuide", "startRouteGuide"}) {
+                try {
+                    final Method startM = jniCls.getDeclaredMethod(startName, long.class);
+                    startM.setAccessible(true);
+                    xp.hook(startM).intercept(chain -> {
+                        final Object self = chain.getThisObject();
+                        final Object hObj = chain.getArg(0);
+                        if (self != null && hObj instanceof Long && (Long) hObj != 0L) {
+                            final long handle = (Long) hObj;
+                            sJniGuidanceInstance = self;
+                            sJniGuidanceHandle = handle;
+                            sWalkNavActive = true;
+                            try {
+                                jniSet.invoke(self, handle, true);
+                                sWalkTrafficLightEnabled = true;
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        final Object ret = chain.proceed();
+                        if (self != null && hObj instanceof Long && (Long) hObj != 0L) {
+                            try {
+                                jniSet.invoke(self, (Long) hObj, true);
+                                sWalkTrafficLightEnabled = true;
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        return ret;
+                    });
+                } catch (Throwable ignored) {
+                }
+            }
+
+            try {
+                final Method stopM = jniCls.getDeclaredMethod("stopRouteGuide", long.class);
+                stopM.setAccessible(true);
+                xp.hook(stopM).intercept(chain -> {
+                    sWalkNavActive = false;
+                    sWalkTrafficLightEnabled = false;
+                    sJniGuidanceHandle = 0L;
+                    sLastWalkTrafficJson = "";
+                    return chain.proceed();
+                });
+            } catch (Throwable ignored) {
+            }
+
+            xp.log(Log.INFO, TAG, "[BAIDU_GUIDE] [" + proc
+                    + "] hooked JNIGuidanceControl traffic light methods");
+        } catch (Throwable t) {
+            xp.log(Log.WARN, TAG, "[BAIDU_GUIDE] hook JNIGuidanceControl failed: " + t);
+        }
+    }
+
+    private static void hookInitNaviData(ClassLoader cl, String clsName,
+                                         String proc, XposedModule xp) {
+        try {
+            final Class<?> c = findClassOrNull(clsName, cl);
+            if (c == null) {
+                return;
+            }
+            final Method m = c.getDeclaredMethod("initNaviData");
+            m.setAccessible(true);
+            xp.hook(m).intercept(chain -> {
+                sWalkNavActive = true;
+                final Object ret = chain.proceed();
+                enableWalkTrafficLightOutData(cl, xp);
+                return ret;
+            });
+            xp.log(Log.INFO, TAG, "[BAIDU_GUIDE] [" + proc + "] hooked "
+                    + c.getSimpleName() + "#initNaviData() -> enable traffic light");
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void dispatchWalkTrafficJson(String raw, String proc, XposedModule xp) {
@@ -455,11 +604,21 @@ final class BaiduTransitHook {
             return;
         }
         sLastWalkTrafficJson = json;
+        xp.log(Log.INFO, TAG, "[BAIDU_GUIDE] [" + proc + "] walk_traffic raw="
+                + (json.length() > 160 ? json.substring(0, 160) : json));
         sendToOHealth(SCENE_WALK_TRAFFIC, 0, json, proc, xp);
     }
 
     private static void enableWalkTrafficLightOutData(ClassLoader cl, XposedModule xp) {
         try {
+            final Object jni = sJniGuidanceInstance;
+            final long handle = sJniGuidanceHandle;
+            final Method jniSet = sJniSetTrafficMethod;
+            if (jni != null && handle != 0L && jniSet != null) {
+                jniSet.invoke(jni, handle, true);
+                sWalkTrafficLightEnabled = true;
+                xp.log(Log.INFO, TAG, "[BAIDU_GUIDE] enabled JNIGuidanceControl.setEnableTrafficLightOutData(true)");
+            }
             final Object guidance = getWalkGuidanceInstance(cl);
             final Method x0 = sWalkSetTrafficMethod;
             if (guidance != null && x0 != null) {
@@ -474,6 +633,23 @@ final class BaiduTransitHook {
 
     private static void pollWalkTrafficLightIfReady(ClassLoader cl, String proc, XposedModule xp) {
         try {
+            final Object jni = sJniGuidanceInstance;
+            final long handle = sJniGuidanceHandle;
+            if (jni != null && handle != 0L) {
+                if (sJniGetTrafficMethod != null) {
+                    final Object ret = sJniGetTrafficMethod.invoke(jni, handle);
+                    if (ret instanceof String) {
+                        dispatchWalkTrafficJson((String) ret, proc, xp);
+                    }
+                }
+                if (sJniGetTrafficUpdateMethod != null) {
+                    final Object upd = sJniGetTrafficUpdateMethod.invoke(jni, handle);
+                    if (upd instanceof String) {
+                        dispatchWalkTrafficJson((String) upd, proc, xp);
+                    }
+                }
+                return;
+            }
             final Method a0 = sWalkGetTrafficMethod;
             if (a0 == null) {
                 return;
