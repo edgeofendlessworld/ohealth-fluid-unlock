@@ -725,8 +725,8 @@ final class FluidTemplateRouter {
                     ? focus.progressIconPng
                     : drawProgressDotPng(progColor, all.contains("骑行") ? "骑" : (all.contains("步行") ? "步" : "导"));
             spec.process = new FluidTemplateSpec.ProcessSpec(
-                    2,
-                    focus.progress >= 95 ? 2 : 1,
+                    1,
+                    1,
                     focus.progress,
                     0x33FFFFFF,
                     progColor,

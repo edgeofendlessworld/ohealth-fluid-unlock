@@ -180,11 +180,12 @@ final class BaiduTransitBridge {
         int initialRemainMeters = -1;
         int lastProgress = 0;
 
-        // 驾车实时红绿灯缓存
+        // 驾车实时红绿灯缓存 + 最近一次驾车导航原始 JSON（红绿灯每秒倒计时刷新时原地重绘卡片）
         int trafficDir = -1;
         int trafficColor = -1;
         int trafficCountdown = -1;
         long trafficUpdatedMs = 0L;
+        JSONObject lastCarRoot = null;
 
         // 缓存最近一次解码的 Base64 图标，避免每帧重复解码
         String lastIconBase64 = "";
@@ -204,6 +205,7 @@ final class BaiduTransitBridge {
             trafficColor = -1;
             trafficCountdown = -1;
             trafficUpdatedMs = 0L;
+            lastCarRoot = null;
             lastIconBase64 = "";
             lastIconPng = null;
         }
@@ -332,7 +334,7 @@ final class BaiduTransitBridge {
                         handleCarBroadcast(cl, new JSONObject(json));
                         return;
                     case BaiduTransitHook.SCENE_CAR_TRAFFIC:
-                        handleCarTrafficBroadcast(new JSONObject(json));
+                        handleCarTrafficBroadcast(cl, new JSONObject(json));
                         return;
                     case BaiduTransitHook.SCENE_CRUISE:
                         handleCruiseBroadcast(cl, new JSONObject(json));
@@ -486,15 +488,30 @@ final class BaiduTransitBridge {
         // 底部进度条左侧文案：剩余距离 + 剩余时间（如 "剩余2km，约9分钟"）
         final String remainSummary = buildRemainSummary(disInfo, timeInfo, isBike ? "骑行导航中" : "步行导航中");
 
-        // 进度条百分比（0~100；起步 0% 同样显示 2 段进度条，与手表原生效果一致）
+        // 进度条百分比（0~100；起步 0% 同样显示 2 节点进度条，与手表原生效果一致）
         int progress = sNavSession.lastProgress;
-        if (rawPercent >= 0.0) {
+        if (rawPercent > 0.0) {
             if (rawPercent <= 1.0) {
                 progress = clampPercent((int) Math.round(rawPercent * 100.0));
             } else if (rawPercent <= 100.0) {
                 progress = clampPercent((int) Math.round(rawPercent));
             }
             sNavSession.lastProgress = progress;
+        } else {
+            // 若 rawPercent 尚未上报或为 0，则按剩余总距离动态估算进度
+            final int curRemainMeters = FluidTemplateRouter.distanceMeters(disInfo, "");
+            if (curRemainMeters > 0) {
+                if (sNavSession.initialRemainMeters <= 0
+                        || curRemainMeters > sNavSession.initialRemainMeters) {
+                    sNavSession.initialRemainMeters = curRemainMeters;
+                }
+                if (sNavSession.initialRemainMeters > 0) {
+                    progress = clampPercent((int) Math.round(
+                            (sNavSession.initialRemainMeters - curRemainMeters) * 100.0
+                                    / sNavSession.initialRemainMeters));
+                    sNavSession.lastProgress = progress;
+                }
+            }
         }
 
         final String allText = line1 + " " + line2 + " " + guideInfo;
@@ -533,14 +550,24 @@ final class BaiduTransitBridge {
     // 场景 3：驾车导航（ExtCarGuideInfo + ExtCarTrafficInfo）— 原生 2 段进度条样式
     // ==================================================================
 
-    private static void handleCarTrafficBroadcast(JSONObject root) {
+    private static void handleCarTrafficBroadcast(ClassLoader cl, JSONObject root) {
         final int dir = root.optInt("direction", -1);
         final int color = root.optInt("color", -1);
         final int countdown = root.optInt("countdownTime", -1);
+        final boolean changed = dir != sNavSession.trafficDir
+                || color != sNavSession.trafficColor
+                || countdown != sNavSession.trafficCountdown;
         sNavSession.trafficDir = dir;
         sNavSession.trafficColor = color;
         sNavSession.trafficCountdown = countdown;
         sNavSession.trafficUpdatedMs = System.currentTimeMillis();
+
+        // 红绿灯倒计时每秒变化时，若当前正处于驾车导航且车停在路口未触发 ExtCarGuideInfo 更新，
+        // 主动用最近一次驾车导航数据静默重绘卡片，确保手表上红绿灯秒数实时跳动。
+        if (changed && BaiduTransitHook.SCENE_CAR.equals(sActiveScene)
+                && sNavSession.lastCarRoot != null) {
+            handleCarBroadcast(cl, sNavSession.lastCarRoot);
+        }
     }
 
     private static void handleCarBroadcast(ClassLoader cl, JSONObject root) {
@@ -581,6 +608,7 @@ final class BaiduTransitBridge {
             sNavSession.reset();
             sNavSession.mode = "car";
         }
+        sNavSession.lastCarRoot = root;
         sLastActiveMs = System.currentTimeMillis();
 
         // 融合驾车红绿灯倒计时到副标题
@@ -673,11 +701,17 @@ final class BaiduTransitBridge {
             spec.addImage("A1", appIcon, false);
         }
 
+        // 手表端 Li6/f#v 严格判定：is2Node = (allSteps == 1)！
+        // 只有 ALL_STEPS=1 时手表才会：
+        //   1) 将转向箭头 D1 放在左侧、双行文字放在右侧；
+        //   2) 绘制 2 节点单段进度条（起点 ○ ────── 终点 ○）；
+        //   3) 用 percent (0~100) 实时驱动 D12 出行图标沿进度条滑动；
+        //   4) 将 KEY_D13_NODES[0] 左对齐、[1]("目的地") 右对齐。
         final int safePct = clampPercent(progress);
         final byte[] d12 = FluidTemplateRouter.drawNavModeIconPng(mode);
         spec.process = new FluidTemplateSpec.ProcessSpec(
-                2,
-                safePct >= 98 ? 2 : 1,
+                1,
+                1,
                 safePct,
                 0x33FFFFFF,
                 accentColor,
@@ -779,7 +813,7 @@ final class BaiduTransitBridge {
             spec.addImage("A1", badgePng, false);
         }
 
-        spec.setGradient(primaryColor == 0 ? 0xFF471212 : (primaryColor == 2 ? 0xFF083B22 : 0xFF473308),
+        spec.setGradient(primaryColor == 1 ? 0xFF471212 : (primaryColor == 3 ? 0xFF083B22 : 0xFF473308),
                 0xFF0A1014);
         spec.legacyB1 = mainText;
         spec.legacyC1 = subText;
@@ -1339,19 +1373,62 @@ final class BaiduTransitBridge {
     // ==================================================================
 
     /**
-     * 把步行/骑行导航文案拆成手表双行：
-     * 例如 nextDisInfo="23米", guideInfo="23米后左转，到马路斜对面"
+     * 把步行/骑行导航文案拆成手表双行（自动清洗百度 {@code ExtGuideInfoUtils#f} 拼入的 {@code #} 分隔符）：
+     * 例如 nextDisInfo="23米", guideInfo="左转#到马路斜对面"
      * → ["23米后左转", "到马路斜对面"]；
-     * 或 nextDisInfo="50米", guideInfo="左转进入中关村大街"
-     * → ["50米后左转", "进入中关村大街"]。
+     * 或 nextDisInfo="12米", guideInfo="#到经七路辅路"
+     * → ["12米后", "到经七路辅路"]（绝不残留 #）。
      */
     private static String[] splitNavTwoLines(String nextDisInfo, String guideInfo) {
-        final String nd = nextDisInfo == null ? "" : nextDisInfo.trim();
-        final String g = guideInfo == null ? "" : guideInfo.trim();
+        final String nd = sanitizeGuideSegment(nextDisInfo);
+        final String raw = guideInfo == null ? "" : guideInfo.trim();
+        if (raw.isEmpty()) {
+            return new String[]{nd, ""};
+        }
+        // 0) 百度 ExtGuideInfoUtils#f 用 '#' 拼接转向段与道路段，优先按 '#' 拆分并清除所有 '#'
+        if (raw.contains("#")) {
+            final String[] hashParts = raw.split("#+");
+            final List<String> nonEmpty = new ArrayList<>();
+            for (String p : hashParts) {
+                final String clean = sanitizeGuideSegment(p);
+                if (!clean.isEmpty()) {
+                    nonEmpty.add(clean);
+                }
+            }
+            if (nonEmpty.size() >= 2) {
+                String l1 = nonEmpty.get(0);
+                final StringBuilder l2 = new StringBuilder();
+                for (int i = 1; i < nonEmpty.size(); i++) {
+                    if (l2.length() > 0) l2.append(' ');
+                    l2.append(nonEmpty.get(i));
+                }
+                if (!nd.isEmpty() && !l1.contains(nd)) {
+                    l1 = nd + (l1.startsWith("后") ? "" : "后") + l1;
+                }
+                return new String[]{l1, l2.toString()};
+            } else if (nonEmpty.size() == 1) {
+                final String only = nonEmpty.get(0);
+                if (!nd.isEmpty() && !only.contains(nd)) {
+                    // 只有道路段（如 "#到经七路辅路"）时：拆到第二行，第一行显示距离提示
+                    for (String kw : new String[]{"进入", "到", "沿", "朝", "往"}) {
+                        if (only.startsWith(kw)) {
+                            return new String[]{nd + "后前方", only};
+                        }
+                    }
+                    return new String[]{nd + (only.startsWith("后") ? "" : "后") + only, ""};
+                }
+                return splitPlainGuideInfo(nd, only);
+            }
+            return new String[]{nd, ""};
+        }
+        return splitPlainGuideInfo(nd, sanitizeGuideSegment(raw));
+    }
+
+    private static String[] splitPlainGuideInfo(String nd, String g) {
         if (g.isEmpty()) {
             return new String[]{nd, ""};
         }
-        // 1) 按逗号/换行/顿号自然分句
+        // 1) 按逗号/换行自然分句
         final String[] sep = g.split("[，,\\n]+", 2);
         if (sep.length == 2 && !sep[0].trim().isEmpty() && !sep[1].trim().isEmpty()) {
             String l1 = sep[0].trim();
@@ -1380,11 +1457,23 @@ final class BaiduTransitBridge {
         return new String[]{g, ""};
     }
 
+    private static String sanitizeGuideSegment(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replace("#", "").trim();
+    }
+
     private static String buildRemainSummary(String dis, String time, String fallback) {
         final String d = dis == null ? "" : dis.trim();
-        final String t = time == null ? "" : time.trim();
+        String t = time == null ? "" : time.trim();
         if (!d.isEmpty() && !t.isEmpty()) {
-            return d + "，" + t;
+            String combined = d + "，" + t;
+            if (combined.length() > 14) {
+                t = t.replace("预计", "").replace("大约", "").trim();
+                combined = d + "，" + t;
+            }
+            return combined;
         }
         if (!d.isEmpty()) {
             return d;
@@ -1493,28 +1582,30 @@ final class BaiduTransitBridge {
                 || text.contains("重新规划") || text.contains("重新算路");
     }
 
+    /** 百度 ExtCarTrafficInfo#toString() 字节码精确枚举：1=直行, 2=左转, 3=右转, 4=掉头。 */
     private static String trafficDirLabel(int dir) {
         switch (dir) {
-            case 0:
-                return "直行";
             case 1:
-                return "左转";
+                return "直行";
             case 2:
-                return "右转";
+                return "左转";
             case 3:
+                return "右转";
+            case 4:
                 return "掉头";
             default:
                 return "";
         }
     }
 
+    /** 百度 ExtCarTrafficInfo#toString() 字节码精确枚举：1=红, 2=黄, 3=绿。 */
     private static String trafficColorLabel(int color) {
         switch (color) {
-            case 0:
-                return "红";
             case 1:
-                return "黄";
+                return "红";
             case 2:
+                return "黄";
+            case 3:
                 return "绿";
             default:
                 return "";
@@ -1523,11 +1614,11 @@ final class BaiduTransitBridge {
 
     private static int trafficColorArgb(int color) {
         switch (color) {
-            case 0:
-                return 0xFFE53935;
             case 1:
-                return 0xFFFFB300;
+                return 0xFFE53935;
             case 2:
+                return 0xFFFFB300;
+            case 3:
                 return 0xFF18C964;
             default:
                 return 0xFF009DFF;
