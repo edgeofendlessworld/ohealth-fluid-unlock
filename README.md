@@ -126,15 +126,16 @@ FluidConfigCenter.getSupportApp(dataSourcePkgName);   // null 就 return false
 
 | 场景 | 适用应用 / 触发特征 | 手表原生 `KEY_TYPES` | 核心槽位与特性 |
 |---|---|---|---|
-| **外卖 / 快递（3 段进度）** | 美团、美团外卖、饿了么、朴朴超市、京东、淘宝、快递 | `center:common` + `ProcessInfo(allSteps=3)` | `ALL_STEPS=3`、`CURRENT_STEP`、`PERCENT`、`KEY_D13_NODES`（`接单/取货/送达` 或 `揽收/运输/派送`）、`D12` 进度图标、品牌主题色 `F_COLOR` 与 `F1` 背景渐变 |
-| **打车 / 骑行（2 段进度）** | 滴滴出行、哈啰、含车牌/网约车文案 | `center:common` + `ProcessInfo(allSteps=2)` | `ALL_STEPS=2`、`CURRENT_STEP`、`PERCENT`、`D12` 进度图标、自动识别车牌号并以绿牌/蓝牌 `TextSpan` 胶囊高亮、桌面指示窗 `B` 显示剩余时间/距离 |
-| **公交 / 地铁出行与到站** | 百度地图、高德地图、支付宝（含线路/站数/到站文案） | `center:public-transit-arrive` / `center:realtime_vehicle_arrival` / `center:public-transit1` | 到站提醒、实时车辆到站（`C4`/`C5`/`G5`）、乘车中多站 `key_process_transit_*` 站点进度条 |
+| **外卖 / 快递（3 段进度）** | 美团、美团外卖、饿了么、朴朴超市、京东、淘宝、快递 | `center:common` + `ProcessInfo(allSteps=3)` | `ALL_STEPS=3`、`CURRENT_STEP`、`PERCENT`（优先使用 HyperOS 焦点通知实时进度）、`KEY_D13_NODES`（`接单/取货/送达` 或 `揽收/运输/派送`）、`D12` 进度图标、品牌主题色 `F_COLOR` 与 `F1` 背景渐变 |
+| **打车 / 骑行（2 段进度）** | 滴滴出行、哈啰、含车牌/网约车文案 | `center:common` + `ProcessInfo(allSteps=2)` | `ALL_STEPS=2`、`CURRENT_STEP`、`PERCENT`、`D12` 进度图标、自动识别车牌号并以绿牌/蓝牌 `TextSpan` 胶囊高亮、桌面指示窗 `B`/`B0` 显示阶段与剩余时间/距离 |
+| **公交 / 地铁出行与到站** | 百度地图、高德地图、支付宝（含线路/站数/到站文案） | `center:public-transit-arrive` / `center:realtime_vehicle_arrival` / `center:public-transit1` | 到站提醒、实时车辆到站（`C4`/`C5`/`G5`）、乘车中多站 `key_process_transit_*` 站点进度条；**剩余 2 站 / 1 站 / 到站各震动一次**（>2 站静默） |
 | **取餐码 / 取件码** | 取单码提醒、或任意白名单通知含取餐码/取件码/核销码 | `center:access-code` | `C1` 主取码、`C2` 副文、`B1` 标题、`D20` 图标（手表 `Le6/b0#d` 实测映射），桌面指示窗 `B` 直接显示取码 |
-| **航班 / 高铁 / 12306** | 航旅纵横、国铁吉讯、12306、含车次/航班号通知 | `custom:travel` | `departureStation` / `arrivalStation` / `departureTime` / `arrivalTime` / `number` / `subTitle1`（检票口/登机口）/ `subTitle2`（座位/航站楼） |
-| **地图导航** | 百度地图、高德地图 | `center:common` | `FluidExpandTemplate3` 双行大字+大图标面板（优先复用 `RemoteViews`/`largeIcon` 原生转向图，兜底自绘箭头），`B` 距离指示窗；转向变化及距离跨入 **200-50m / 50-5m / <5m** 档位时各震动一次 |
+| **航班 / 高铁 / 12306** | 航旅纵横、国铁吉讯、12306、含真实车次/航班号通知 | `custom:travel` | 严格过滤，**仅含真实车次号或航班号**才进流体云（其余走普通通知）；支持 `date`、`departureStation`/`arrivalStation`、`departureTime`/`arrivalTime`、`number`、`subTitle1`（检票口/登机口）、`subTitle2`（座位/航站楼）；桌面详细视窗显示**检票口 + 座位位置** |
+| **地图导航** | 百度地图、高德地图 | `center:common` | 严格过滤无关推送及「正在骑行导航」「正在步行导航」「……正在持续为您导航」占位通知；优先提取 **HyperOS 超级岛原生转向箭头**（兜底自绘 90° 折线左右转/掉头箭头）；有焦点实时进度时启用 2 段进度条，否则保持清爽双行导航卡；**简略视窗 `A1` 优先显示转向箭头**；震动支持 **200m / 100m / 20m** 距离分档（新路段静默吸收起始档位不误震）及**偏航/偏离/重新规划路线**即时提醒 |
 
 - **双版本兼容（`OHealthCompat`）**：同时兼容 **OPPO 健康 6.9.40**（未混淆）与 **6.11.10+**（R8 混淆后的 `jg0.f`、`impl.fluid.external.a`、`impl.fluid.j`、`t0`、`zs.h1`、`zs.f1` 等）。
-- **关键节点震动**：`KEY_NOTIFY_LEVEL` = 1 只在卡片首次出现或关键状态变化（导航转向与 200-50m / 50-5m / <5m 距离档位 / 外卖阶段推进 / 司机到达 / 取码变化 / 即将到站 / 检票口变化）时触发，其余静默更新。
+- **全场景桌面指示窗规范**：所有场景的**详细弧形视窗均不前置应用 logo**（导航保留转向箭头，其余纯文本展示），收起后的**简略视窗 `A1`** 保留应用 logo（导航优先显示转向箭头）；并 Hook `SeedingCardStyleProto$Builder#setUpdateIndicator(1 -> 2)` 消除图标与文本交替闪烁。
+- **关键节点震动与展开页保活**：`KEY_NOTIFY_LEVEL = 1` 仅在首次出现或关键状态变化（导航 200m/100m/20m/偏航、公交 2 站/1 站/到站、外卖阶段推进、司机到达、取码变化、检票口变化）时触发，其余静默更新（`0`）；同时保持 `KEY_NOTIFY_FORCE_SHOW = true`，防止手表端在静默刷新时把已展开的完整流体云退回桌面。
 
 ---
 
@@ -213,20 +214,24 @@ gradle assembleRelease
   - 设置页：`FluidViewModel#s`（6.9.40 为 `loadData`）
 - **手表端渲染机制已完全摸清**（反编译自 `com.heytap.wearable.launcher`，**无联网模板**，全部本地写死）：
   - `FluidDetailsView` + `FluidProtoMapper`（`Le6/w`、`Le6/b0`）共分发到 5 套原生布局：`FluidExpandTemplate1`（`Li6/f`，2/3 段进度条 + 公交站点/到站/实时车）、`FluidExpandTemplate2`（`multi-texts`/倒计时）、`FluidExpandTemplate3`（`Lf2/d`，大图标双行大字导航卡 + `access-code` 取码卡）、`FluidExpandTemplate4SportMatch`（`center:mirror` 赛事比分）、`custom:travel`（航班/高铁/12306）。
-- **已踩过并修复的 4 个关键协议坑**：
+- **已踩过并修复的 6 个关键协议与手表端渲染坑**：
   1. **`zs.f1#o3()`（`isNewPbFieldCompat`）**：若为 `true`，`jg0.f#f` 会把除 3 个出行 App 外的所有卡片强行覆盖成 `center:compat`，而手表收到 `compat` 会把 `allSteps`/`currentStep` 清零并退化成单行卡。现已强制 Hook 为 `false`。
   2. **`BG_COLOR` / `F_COLOR` 格式**：`jg0.f#f` 使用 `Integer.parseInt(String)` 解析，必须传**十进制有符号 ARGB 整数字符串**（如 `"-12032"`），传 `"#RRGGBB"` 会抛 `NumberFormatException` 导致进度条消失。
   3. **`KEY_TYPES` 前缀校验**：`jg0.f#f` 只放行包含 `center:` 或 `custom:` 的值，否则重置为 `center:common`，因此取码模板必须写 `center:access-code`。
   4. **`access-code` 槽位**：手表 `Le6/b0#d` 读取的是 `C1`（主取码）、`C2`（副文）、`B1`（标题）、`D20`（图标），并非 `B4`。
-- **已接入小米 HyperOS 焦点通知桥接（`HyperOsFocusParser.java` + `NotificationBridge.java`）**：
-  - 最高优先级解析 `miui.focus.param`（`param_v2` / `param_island` / `progressInfo` / `multiProgressInfo` / `highlightInfo` / `baseInfo`）、`miui.focus.param.custom`、`miui.focus.ticker`、`miui.focus.pics`（`Icon`/`Bitmap`），并**无条件展开** `miui.focus.rv.island.expand` / `miui.focus.rv` / `miui.focus.rvNight` / `miui.focus.rvBar` 等自定义焦点 `RemoteViews` 提取全部可见 `TextView`、`ProgressBar` 实时进度与 `ImageView` 图标；
+  5. **弧形胶囊交替闪烁**：通用 Hook `SeedingCardStyleProto$Builder#setUpdateIndicator(1 -> 2)`（同时兼容 6.9.40 与 6.11.10），消除桌面指示窗图标与文案来回闪烁。
+  6. **静默刷新时展开页退回桌面**：手表端 `La8/f#invoke` 在收到 `notifyLevel == 0` 的静默更新时，若 `forceShow`（`KEY_NOTIFY_FORCE_SHOW`）为 `false`，会直接调用 `Le6/m#n()`（`removeFluidView`）把当前已展开的完整流体云退回表盘；保持 `KEY_NOTIFY_FORCE_SHOW = true` 即可走 `Le6/m#s()` 原地更新内容（且由 `notifyLevel = 0` 保证不震动不乱弹卡）。
+- **已接入小米 HyperOS 焦点通知 / 超级岛桥接（`HyperOsFocusParser.java` + `NotificationBridge.java`）**：
+  - 最高优先级解析 `miui.focus.param`（`param_v2` / `param_island` 含 `bigIslandArea`/`smallIslandArea` / `progressInfo` / `multiProgressInfo` / `highlightInfo` / `baseInfo`）、`miui.focus.param.custom`、`miui.focus.ticker`、`miui.focus.pics`（支持通过源包 `PackageContext` 解码资源 `Icon` 与 `Bitmap`），并**无条件展开** `miui.focus.rv.island.expand` / `miui.focus.rv` / `miui.focus.rvNight` / `miui.focus.rvBar` 等自定义焦点 `RemoteViews` 提取全部可见 `TextView`、`ProgressBar` 实时进度与 `ImageView` 图标；
   - 支持放行并映射**小米智能助理（`com.miui.personalassistant`）**代理发出的焦点通知（如 12306 高铁票、航班、快递、取餐码等），按内容自动映射到 OPPO 健康白名单目标包名并在撤销时按映射包名清理；
-  - 12306 / 航班 `custom:travel` 模板支持 `date` 槽位、`检票口 --` 格式，以及从焦点卡片独立 `TextView` 顺序配对出发站/到达站；
+  - 12306 / 航班 `custom:travel` 模板支持 `date` 槽位、从焦点卡片独立 `TextView` 顺序配对出发站/到达站，以及桌面详细视窗显示检票口 + 座位位置；
   - 导航仅在收到真实焦点进度时启用 2 段进度条（避免无数据时进度条不动），外卖/快递（3 段）与打车/骑行（2 段）优先使用焦点通知真实进度百分比；
-  - `NotificationBridge.isDuplicate` 已将 `miui.focus.param` / `param.custom` / `ticker` 纳入签名，确保文案不变但进度推进时持续刷新。
-- **已接入 `RemoteViews` 提取与 100m/30m/5m 导航震动**：
-  - 非焦点通知时，`FluidInjector.extractText()` 会展开通知的 `bigContentView`/`contentView` 提取真实文案和 `ImageView` 位图；
-  - 导航在转向变化及剩余距离跨入 `≤100m` / `≤30m` / `≤5m` 时各震一次。
+  - `NotificationBridge.isDuplicate` 已将 `miui.focus.param` / `param.custom` / `ticker` 及 `miui.focus.pics` 对象标识哈希纳入签名，确保文案不变但进度推进或转向箭头切换时持续刷新。
+- **精细化震动、过滤与指示窗体验**：
+  - **导航震动状态机**：剩余距离分档 **200m / 100m / 20m**；转向变化或进入新路段（距离跳大 >30m）时静默吸收起始档位不误震；**偏航 / 偏离 / 重新规划路线**时立即震动一次；
+  - **公交/地铁震动**：统一在**剩余 2 站 / 1 站 / 到站**各震动一次，其余站数静默；
+  - **严格通道过滤**：地图 App 仅响应导航/卫星信号/公交/打车相关通知，忽略「正在骑行导航」「正在步行导航」「……正在持续为您导航」占位通知；12306 / 国铁吉讯 / 航旅纵横仅含真实车次号或航班号才走流体云，其余走普通通知通道；
+  - **桌面指示窗**：全场景详细弧形视窗不再前置应用 logo，导航简略视窗 `A1` 优先显示转向箭头；非焦点通知兜底展开 `bigContentView`/`contentView` 提取真实文案和 `ImageView` 位图。
 
 ### 2. 后续可继续精调项
 - 实测各主流 App 在 HyperOS 下的 `[FOCUS]` 日志（百度地图、高德、美团、饿了么、滴滴、12306、航旅纵横），针对个别 App 特有的 `param_v2` / `param_island` 嵌套字段做微调。
