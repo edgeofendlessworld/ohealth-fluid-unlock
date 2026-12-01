@@ -135,6 +135,7 @@ final class FluidTemplateRouter {
 
         // 4) 打车 / 骑行（2 段进度条；地图 App 自身的骑行导航走导航模板，不抢走）
         if (isRideHailingApp(pkg) || (!isMapApp(pkg) && looksLikeRideHailing(all))
+                || (BaiduTransitHook.BAIDU_MAP_PKG.equals(pkg) && isBaiduTaxiNotification(safeTitle, safeBody))
                 || (isMapApp(pkg) && PLATE_PATTERN.matcher(all).find())) {
             return buildRideHailing(pkg, safeTitle, safeBody, appIcon, focus);
         }
@@ -144,9 +145,12 @@ final class FluidTemplateRouter {
             return buildDeliveryOrExpress(pkg, safeTitle, safeBody, appIcon, focus);
         }
 
-        // 6) 地图导航（百度地图 / 高德地图）：只响应导航/GPS信号/开始导航相关通知，
-        //    其余广告、营销、打卡、限行、更新推送等一律忽略（返回 null）。
+        // 6) 地图导航：百度地图非打车导航已改由 BaiduTransitHook + BaiduTransitBridge 直接接管，
+        //    此处仅保留高德地图等其他地图 App 的通知导航路由；无关推送一律忽略（返回 null）。
         if (isMapApp(pkg)) {
+            if (BaiduTransitHook.BAIDU_MAP_PKG.equals(pkg)) {
+                return null;
+            }
             if (!isNavigationRelevant(all, focus)) {
                 return null;
             }
@@ -893,6 +897,19 @@ final class FluidTemplateRouter {
                 || text.contains("下一站"));
     }
 
+    static boolean isBaiduTaxiNotification(String title, String body) {
+        final String all = (title == null ? "" : title) + " " + (body == null ? "" : body);
+        if (PLATE_PATTERN.matcher(all).find()) {
+            return true;
+        }
+        return all.contains("打车") || all.contains("网约车")
+                || all.contains("快车") || all.contains("专车")
+                || all.contains("出租车") || all.contains("顺风车")
+                || all.contains("接驾") || all.contains("上车点")
+                || all.contains("司机") || all.contains("已接单")
+                || all.contains("派单") || all.contains("拼车");
+    }
+
     private static boolean looksLikeRideHailing(String text) {
         return PLATE_PATTERN.matcher(text).find()
                 || text.contains("网约车") || text.contains("快车")
@@ -1071,7 +1088,7 @@ final class FluidTemplateRouter {
      *   <li>{@code <= 20m}（20m 档）→ 3</li>
      * </ul>
      */
-    private static int navDistanceBucket(int meters) {
+    static int navDistanceBucket(int meters) {
         if (meters < 0 || meters > 200) {
             return 0;
         }

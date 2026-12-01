@@ -251,11 +251,12 @@ final class NotificationBridge {
             return;
         }
 
-        // 百度地图公交/地铁结构化实时引导活跃期间，无条件压制百度地图的全部通知桥接，
-        // 避免老的通知解析（步行衔接/公交通知/导航占位）把直接获取的实时站点卡片覆盖掉。
+        // 百度地图除打车外的全部场景（公交/地铁/步行/骑行/驾车/巡航红绿灯）已改由 BaiduTransitHook
+        // 直接获取内部结构化数据并交由 BaiduTransitBridge 渲染，取消原有的通知栏读取模式；
+        // 仅保留百度打车/网约车通知继续走通知桥接。
         if (BaiduTransitHook.BAIDU_MAP_PKG.equals(targetPkg)
-                && BaiduTransitBridge.isActive()) {
-            Log.d(TAG, "[BRIDGE] suppressed BaiduMap notification while BaiduTransitBridge is active: "
+                && !FluidTemplateRouter.isBaiduTaxiNotification(title, body)) {
+            Log.d(TAG, "[BRIDGE] ignored non-taxi BaiduMap notification (handled by BaiduTransitHook): "
                     + title);
             return;
         }
