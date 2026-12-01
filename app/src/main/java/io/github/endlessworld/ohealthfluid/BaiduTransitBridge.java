@@ -31,11 +31,13 @@ import io.github.libxposed.api.XposedModule;
  * <ul>
  *   <li><b>公交/地铁（{@code bus}）</b>：{@code center:public-transit1} /
  *       {@code center:realtime_vehicle_arrival} / {@code center:public-transit-arrive}，
- *       剩余 2/1/0 站及换乘精准震动；</li>
- *   <li><b>步行/骑行（{@code walk}）</b>：解码百度真实转向箭头 Base64 PNG，支持真实路线进度条
- *       （{@code center:common} + 2 段 {@code ProcessSpec}）及 200/100/20m 路段震动状态机；</li>
- *   <li><b>驾车导航（{@code car} + {@code car_traffic}）</b>：{@code center:compat} 双行大字导航卡，
- *       解码真实转向箭头、融合实时红绿灯倒计时及 200/100/20m 路段震动状态机；</li>
+ *       区分步行衔接段与乘车段、严格判定下车站到达，剩余 2/1/0 站及换乘精准震动；</li>
+ *   <li><b>步行/骑行（{@code walk}）</b>：始终使用 {@code center:common} + 2 段进度条
+ *       （白轮廓步行/骑行 {@code D12} 图标 + 左下剩余距离/时间 + 右下「目的地」），
+ *       解码真实转向箭头，接入 200/100/20m 路段震动状态机；</li>
+ *   <li><b>驾车导航（{@code car} + {@code car_traffic}）</b>：同样使用 {@code center:common} + 2 段进度条
+ *       （白轮廓驾车 {@code D12} 图标 + 实时计算行程进度 + 左下剩余里程/到达时间 + 右下「目的地」），
+ *       解码真实转向箭头并融合驾车红绿灯倒计时；</li>
  *   <li><b>巡航红绿灯（{@code cruise}）</b>：无主动导航时展示前方路口红绿灯倒计时与路名。</li>
  * </ul>
  */
@@ -67,14 +69,24 @@ final class BaiduTransitBridge {
         String startName = "";
         String endName = "";
         int stopNum = -1;
+        int stepType = -1;
         boolean isSubway = false;
     }
 
     private static final class TransitSession {
         final List<StepInfo> steps = new ArrayList<>();
         int stepIndex = -1;
+        int stepType = -1;
         int remainStations = -1;
+        int maxRemainInStep = -1;
+        boolean isStartPoint = false;
+        boolean isEndPoint = false;
+        boolean isFinalStep = false;
+        String startPointName = "";
+        String endPointName = "";
         String remainDis = "";
+        String totalDis = "";
+        String totalDur = "";
         String curStation = "";
         String nextStation = "";
         String bindStatus = "";
@@ -98,8 +110,17 @@ final class BaiduTransitBridge {
         void reset() {
             steps.clear();
             stepIndex = -1;
+            stepType = -1;
             remainStations = -1;
+            maxRemainInStep = -1;
+            isStartPoint = false;
+            isEndPoint = false;
+            isFinalStep = false;
+            startPointName = "";
+            endPointName = "";
             remainDis = "";
+            totalDis = "";
+            totalDur = "";
             curStation = "";
             nextStation = "";
             bindStatus = "";
@@ -122,6 +143,10 @@ final class BaiduTransitBridge {
             if (stepIndex >= 0 && stepIndex < steps.size()) {
                 return steps.get(stepIndex);
             }
+            return null;
+        }
+
+        StepInfo firstTransitStep() {
             for (StepInfo s : steps) {
                 if (!s.lineName.isEmpty()) {
                     return s;
@@ -151,6 +176,10 @@ final class BaiduTransitBridge {
         boolean lastOffRoute = false;
         String lastRenderSig = "";
 
+        // 驾车行程总距离基线（用于计算 0~100% 实时进度条）
+        int initialRemainMeters = -1;
+        int lastProgress = 0;
+
         // 驾车实时红绿灯缓存
         int trafficDir = -1;
         int trafficColor = -1;
@@ -169,6 +198,8 @@ final class BaiduTransitBridge {
             lastBucket = 0;
             lastOffRoute = false;
             lastRenderSig = "";
+            initialRemainMeters = -1;
+            lastProgress = 0;
             trafficDir = -1;
             trafficColor = -1;
             trafficCountdown = -1;
@@ -187,7 +218,7 @@ final class BaiduTransitBridge {
                 return "";
             }
             final String d = trafficDirLabel(trafficDir);
-            return (d.isEmpty() ? "" : (d + "")) + c + "灯" + trafficCountdown + "秒";
+            return d + c + "灯" + trafficCountdown + "秒";
         }
     }
 
@@ -209,7 +240,6 @@ final class BaiduTransitBridge {
         if (tryRegisterReceiver(xp)) {
             return;
         }
-        // onPackageReady 时 Application 可能尚未完成 onCreate，延后注册
         try {
             final Method onCreate = Application.class.getDeclaredMethod("onCreate");
             onCreate.setAccessible(true);
@@ -227,7 +257,6 @@ final class BaiduTransitBridge {
         }
     }
 
-    /** 当前是否正由百度结构化引导驱动。 */
     static boolean isActive() {
         final long ts = sLastActiveMs;
         return ts > 0L && (System.currentTimeMillis() - ts) < ACTIVE_TIMEOUT_MS;
@@ -392,7 +421,10 @@ final class BaiduTransitBridge {
                 return;
             case 4: // REALTIME（实时公交/地铁到站）
                 parseRealtime(root, sBusSession);
-                final boolean ridingRecent = !sBusSession.curStation.isEmpty()
+                final StepInfo cur = sBusSession.currentStep();
+                final boolean onTransitStep = cur != null && !cur.lineName.isEmpty()
+                        && !sBusSession.isStartPoint;
+                final boolean ridingRecent = onTransitStep && !sBusSession.curStation.isEmpty()
                         && (System.currentTimeMillis() - sBusSession.lastBindMs) < RIDING_PRIORITY_MS;
                 if (!ridingRecent) {
                     pushRealtimeCard(cl, sBusSession);
@@ -418,7 +450,7 @@ final class BaiduTransitBridge {
     }
 
     // ==================================================================
-    // 场景 2：步行 / 骑行（ExtGuideInfo）
+    // 场景 2：步行 / 骑行（ExtGuideInfo）— 原生 2 段进度条样式
     // ==================================================================
 
     private static void handleWalkBikeBroadcast(ClassLoader cl, JSONObject root) {
@@ -444,108 +476,61 @@ final class BaiduTransitBridge {
 
         sLastActiveMs = System.currentTimeMillis();
 
-        // 主标题：距离下一节点 + 转向指引（避免重复拼接距离）
-        final String mainText;
-        if (!nextDisInfo.isEmpty() && !guideInfo.isEmpty() && !guideInfo.contains(nextDisInfo)) {
-            mainText = nextDisInfo + " " + guideInfo;
-        } else if (!guideInfo.isEmpty()) {
-            mainText = guideInfo;
-        } else {
-            mainText = nextDisInfo;
-        }
+        // 按手表原生导航卡片双行拆分：
+        //   B1 = 距离 + 转向动作（如 "23米后左转"）
+        //   C1/C2 = 目标道路/补充指引（如 "到马路斜对面" / "进入中关村大街"）
+        final String[] lines = splitNavTwoLines(nextDisInfo, guideInfo);
+        final String line1 = lines[0];
+        final String line2 = lines[1];
 
-        // 副标题：剩余总距离 + 剩余时间
-        final StringBuilder sub = new StringBuilder();
-        if (!disInfo.isEmpty()) {
-            sub.append(disInfo);
-        }
-        if (!timeInfo.isEmpty()) {
-            if (sub.length() > 0) sub.append(" · ");
-            sub.append(timeInfo);
-        }
-        final String subText = sub.toString();
+        // 底部进度条左侧文案：剩余距离 + 剩余时间（如 "剩余2km，约9分钟"）
+        final String remainSummary = buildRemainSummary(disInfo, timeInfo, isBike ? "骑行导航中" : "步行导航中");
 
-        // 进度条百分比（兼容 0~1 小数与 0~100 整数）
-        int progress = -1;
-        if (rawPercent > 0.0) {
+        // 进度条百分比（0~100；起步 0% 同样显示 2 段进度条，与手表原生效果一致）
+        int progress = sNavSession.lastProgress;
+        if (rawPercent >= 0.0) {
             if (rawPercent <= 1.0) {
-                progress = (int) Math.round(rawPercent * 100.0);
+                progress = clampPercent((int) Math.round(rawPercent * 100.0));
             } else if (rawPercent <= 100.0) {
-                progress = (int) Math.round(rawPercent);
+                progress = clampPercent((int) Math.round(rawPercent));
             }
+            sNavSession.lastProgress = progress;
         }
 
-        final String allText = mainText + " " + subText;
+        final String allText = line1 + " " + line2 + " " + guideInfo;
         final String distText = !nextDisInfo.isEmpty()
-                ? nextDisInfo : FluidTemplateRouter.distanceText(mainText, subText);
+                ? nextDisInfo : FluidTemplateRouter.distanceText(line1, guideInfo);
         final int meters = FluidTemplateRouter.distanceMeters(
-                !nextDisInfo.isEmpty() ? nextDisInfo : mainText, "");
-        final int angle = FluidTemplateRouter.turnAngle(guideInfo.isEmpty() ? mainText : guideInfo);
+                !nextDisInfo.isEmpty() ? nextDisInfo : line1, "");
+        final int angle = FluidTemplateRouter.turnAngle(guideInfo.isEmpty() ? line1 : guideInfo);
         final boolean offRoute = isOffRouteText(allText);
 
-        final byte[] arrowPng = decodeOrFallbackArrow(iconBase64, guideInfo.isEmpty() ? mainText : guideInfo);
+        final byte[] arrowPng = decodeOrFallbackArrow(iconBase64, guideInfo.isEmpty() ? line1 : guideInfo);
         final byte[] appIcon = FluidInjector.appIconPng(BaiduTransitHook.BAIDU_MAP_PKG);
 
-        final boolean useProgress = progress > 0 && progress <= 100;
-        final FluidTemplateSpec spec = new FluidTemplateSpec(
+        final FluidTemplateSpec spec = build2NodeNavSpec(
                 isBike ? "baidu-bike" : "baidu-walk",
-                useProgress ? "center:common" : "center:compat");
+                mode,
+                line1,
+                line2,
+                remainSummary,
+                distText,
+                allText,
+                arrowPng,
+                appIcon,
+                progress,
+                0xFF2B8CFF
+        );
 
-        spec.addText("B1", mainText, 0xFFFFFFFF, 0);
-        if (!subText.isEmpty()) {
-            spec.addText("C2", subText, 0xCCFFFFFF, 0);
-            spec.addText("C1", subText, 0xCCFFFFFF, 0);
-        }
-
-        final String turnLabel = FluidTemplateRouter.turnLabel(allText);
-        spec.indicatorText = !distText.isEmpty() ? shortStr(distText, 8)
-                : (!turnLabel.isEmpty() ? turnLabel : shortStr(mainText, 6));
-        if (!spec.indicatorText.isEmpty()) {
-            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
-        }
-
-        // 详细弧形视窗与简略视窗优先显示真实转向箭头，不前置应用 logo
-        spec.suppressArcIcon = true;
-        if (arrowPng != null) {
-            spec.addImage("D1", arrowPng, false);
-            spec.addImage("A", arrowPng, false);
-            spec.addImage("A1", arrowPng, false);
-        } else if (appIcon != null) {
-            spec.addImage("D1", appIcon, false);
-            spec.addImage("A1", appIcon, false);
-        }
-
-        if (useProgress) {
-            final int progColor = isBike ? 0xFF18C964 : 0xFF009DFF;
-            final String leftLabel = !subText.isEmpty()
-                    ? shortStr(subText, 14) : (isBike ? "骑行中" : "步行中");
-            final byte[] d12 = FluidTemplateRouter.drawBadgePng(isBike ? "骑" : "步", progColor, 48);
-            spec.process = new FluidTemplateSpec.ProcessSpec(
-                    2,
-                    progress >= 95 ? 2 : 1,
-                    progress,
-                    0x33FFFFFF,
-                    progColor,
-                    d12,
-                    new String[]{leftLabel, "目的地"}
-            );
-            spec.setGradient(0xFF19222C, 0xFF0C1016);
-        } else {
-            spec.setGradient(isBike ? 0xFF083B22 : 0xFF0A2A36, 0xFF051318);
-        }
-
-        spec.legacyB1 = mainText;
-        spec.legacyC1 = subText.isEmpty() ? mainText : subText;
-        spec.defaultC = mainText;
-
-        final String renderSig = mode + "|" + mainText + "|" + subText + "|" + progress
-                + "|" + (iconBase64.isEmpty() ? "" : iconBase64.hashCode());
-        pushNavCard(cl, BaiduTransitHook.SCENE_WALK, mainText, subText, spec,
+        final String renderSig = mode + "|" + line1 + "|" + line2 + "|" + remainSummary
+                + "|" + progress + "|" + (iconBase64.isEmpty() ? "" : iconBase64.hashCode());
+        pushNavCard(cl, BaiduTransitHook.SCENE_WALK, line1,
+                line2.isEmpty() ? remainSummary : line2, spec,
                 angle, meters, offRoute, renderSig);
     }
 
     // ==================================================================
-    // 场景 3：驾车导航（ExtCarGuideInfo + ExtCarTrafficInfo）
+    // 场景 3：驾车导航（ExtCarGuideInfo + ExtCarTrafficInfo）— 原生 2 段进度条样式
     // ==================================================================
 
     private static void handleCarTrafficBroadcast(JSONObject root) {
@@ -572,24 +557,22 @@ final class BaiduTransitBridge {
 
         final String nextDist = distance.isEmpty() ? "" : (distance + distanceUnit);
 
-        // 主标题组装：优先「距离 + 转向 + 路名」，缺失时回退 mainNavInfo
-        final StringBuilder titleSb = new StringBuilder();
-        if (!nextDist.isEmpty()) {
-            titleSb.append(nextDist);
-        }
-        if (!operation.isEmpty()) {
-            if (titleSb.length() > 0) titleSb.append(' ');
-            titleSb.append(operation);
-        }
-        if (!where.isEmpty()) {
-            if (titleSb.length() > 0) titleSb.append(' ');
-            titleSb.append(where);
-        }
-        final String mainText;
-        if (titleSb.length() > 0) {
-            mainText = titleSb.toString();
+        // 双行拆分：
+        //   B1 = 距离 + 转向动作（如 "200米后左转"）
+        //   C1/C2 = 目标道路 + 实时红绿灯（如 "进入解放路 · 红灯25秒"）
+        final String line1;
+        String line2;
+        if (!nextDist.isEmpty() && !operation.isEmpty()) {
+            final String op = operation.startsWith("后") ? operation : ("后" + operation);
+            line1 = nextDist + op;
+            line2 = !where.isEmpty() ? where : subNavInfo;
         } else if (!mainNavInfo.isEmpty()) {
-            mainText = mainNavInfo;
+            final String[] parts = splitNavTwoLines(nextDist, mainNavInfo);
+            line1 = parts[0];
+            line2 = !parts[1].isEmpty() ? parts[1] : (!where.isEmpty() ? where : subNavInfo);
+        } else if (!nextDist.isEmpty() || !where.isEmpty()) {
+            line1 = !nextDist.isEmpty() ? nextDist : where;
+            line2 = !nextDist.isEmpty() ? where : subNavInfo;
         } else {
             return;
         }
@@ -600,47 +583,86 @@ final class BaiduTransitBridge {
         }
         sLastActiveMs = System.currentTimeMillis();
 
-        // 副标题：剩余里程 + 预计到达 + 驾车红绿灯倒计时
-        final StringBuilder subSb = new StringBuilder();
-        if (!remainDistance.isEmpty()) {
-            subSb.append("剩").append(remainDistance).append(remainDistanceUnit);
-        }
-        if (!arriveTime.isEmpty()) {
-            if (subSb.length() > 0) subSb.append(" · ");
-            subSb.append(arriveTime);
-        }
-        if (subSb.length() == 0 && !subNavInfo.isEmpty()) {
-            subSb.append(subNavInfo);
-        }
+        // 融合驾车红绿灯倒计时到副标题
         final String trafficText = sNavSession.activeTrafficSummary();
         if (!trafficText.isEmpty()) {
-            if (subSb.length() > 0) subSb.append(" · ");
-            subSb.append(trafficText);
+            line2 = line2.isEmpty() ? trafficText : (line2 + " · " + trafficText);
         }
-        final String subText = subSb.toString();
 
-        final String maneuverText = !operation.isEmpty() ? operation : (mainNavInfo + " " + mainText);
-        final int meters = parseDistanceMeters(distance, distanceUnit, mainText);
+        // 底部进度条左侧文案：剩余里程 + 预计到达
+        final String remainDisStr = remainDistance.isEmpty()
+                ? "" : ("剩余" + remainDistance + remainDistanceUnit);
+        final String remainSummary = buildRemainSummary(remainDisStr, arriveTime, "驾车导航中");
+
+        // 根据剩余总里程估算驾车 0~100% 实时进度
+        final int curRemainMeters = parseDistanceMeters(remainDistance, remainDistanceUnit, "");
+        if (curRemainMeters > 0) {
+            if (sNavSession.initialRemainMeters <= 0 || curRemainMeters > sNavSession.initialRemainMeters) {
+                sNavSession.initialRemainMeters = curRemainMeters;
+            }
+            if (sNavSession.initialRemainMeters > 0) {
+                final int pct = (int) Math.round(
+                        (sNavSession.initialRemainMeters - curRemainMeters) * 100.0
+                                / sNavSession.initialRemainMeters);
+                sNavSession.lastProgress = clampPercent(pct);
+            }
+        }
+
+        final String maneuverText = !operation.isEmpty() ? operation : (mainNavInfo + " " + line1);
+        final int meters = parseDistanceMeters(distance, distanceUnit, line1);
         final int angle = FluidTemplateRouter.turnAngle(maneuverText);
-        final boolean offRoute = isOffRouteText(mainText + " " + subText + " " + mainNavInfo);
+        final boolean offRoute = isOffRouteText(line1 + " " + line2 + " " + mainNavInfo);
 
         final byte[] arrowPng = decodeOrFallbackArrow(turnImage, maneuverText);
         final byte[] appIcon = FluidInjector.appIconPng(BaiduTransitHook.BAIDU_MAP_PKG);
 
-        final FluidTemplateSpec spec = new FluidTemplateSpec("baidu-car", "center:compat");
-        spec.addText("B1", mainText, 0xFFFFFFFF, 0);
-        if (!subText.isEmpty()) {
-            spec.addText("C2", subText, 0xCCFFFFFF, 0);
-            spec.addText("C1", subText, 0xCCFFFFFF, 0);
+        final FluidTemplateSpec spec = build2NodeNavSpec(
+                "baidu-car",
+                "car",
+                line1,
+                line2,
+                remainSummary,
+                nextDist,
+                maneuverText + " " + line1,
+                arrowPng,
+                appIcon,
+                sNavSession.lastProgress,
+                0xFF2B8CFF
+        );
+
+        final String renderSig = "car|" + line1 + "|" + line2 + "|" + remainSummary
+                + "|" + sNavSession.lastProgress + "|" + (turnImage.isEmpty() ? "" : turnImage.hashCode());
+        pushNavCard(cl, BaiduTransitHook.SCENE_CAR, line1,
+                line2.isEmpty() ? remainSummary : line2, spec,
+                angle, meters, offRoute, renderSig);
+    }
+
+    /**
+     * 构造与手表原生一致的 2 段进度条导航卡片（{@code center:common} + {@code FluidExpandTemplate1}）：
+     * 左上转向箭头 {@code D1}、右上双行（{@code B1} + {@code C1/C2}）、中间 2 段进度条 + 白轮廓
+     * {@code D12} 出行图标、底部左右节点（剩余距离时间 + 目的地）。
+     */
+    private static FluidTemplateSpec build2NodeNavSpec(String sceneName, String mode,
+                                                       String line1, String line2,
+                                                       String remainSummary,
+                                                       String distText, String turnSearchText,
+                                                       byte[] arrowPng, byte[] appIcon,
+                                                       int progress, int accentColor) {
+        final FluidTemplateSpec spec = new FluidTemplateSpec(sceneName, "center:common");
+        spec.addText("B1", line1, 0xFFFFFFFF, 0);
+        if (!line2.isEmpty()) {
+            spec.addText("C1", line2, 0xB3FFFFFF, 0);
+            spec.addText("C2", line2, 0xB3FFFFFF, 0);
         }
 
-        final String turnLabel = FluidTemplateRouter.turnLabel(maneuverText);
-        spec.indicatorText = !nextDist.isEmpty() ? shortStr(nextDist, 8)
-                : (!turnLabel.isEmpty() ? turnLabel : shortStr(mainText, 6));
+        final String turnLabel = FluidTemplateRouter.turnLabel(turnSearchText);
+        spec.indicatorText = !distText.isEmpty() ? shortStr(distText, 8)
+                : (!turnLabel.isEmpty() ? turnLabel : shortStr(line1, 6));
         if (!spec.indicatorText.isEmpty()) {
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         }
 
+        // 详细弧形视窗与简略视窗优先显示真实转向箭头，不前置应用 logo
         spec.suppressArcIcon = true;
         if (arrowPng != null) {
             spec.addImage("D1", arrowPng, false);
@@ -651,15 +673,22 @@ final class BaiduTransitBridge {
             spec.addImage("A1", appIcon, false);
         }
 
-        spec.setGradient(0xFF0A2A36, 0xFF051318);
-        spec.legacyB1 = mainText;
-        spec.legacyC1 = subText.isEmpty() ? mainText : subText;
-        spec.defaultC = mainText;
-
-        final String renderSig = "car|" + mainText + "|" + subText
-                + "|" + (turnImage.isEmpty() ? "" : turnImage.hashCode());
-        pushNavCard(cl, BaiduTransitHook.SCENE_CAR, mainText, subText, spec,
-                angle, meters, offRoute, renderSig);
+        final int safePct = clampPercent(progress);
+        final byte[] d12 = FluidTemplateRouter.drawNavModeIconPng(mode);
+        spec.process = new FluidTemplateSpec.ProcessSpec(
+                2,
+                safePct >= 98 ? 2 : 1,
+                safePct,
+                0x33FFFFFF,
+                accentColor,
+                d12,
+                new String[]{shortStr(remainSummary, 16), "目的地"}
+        );
+        spec.setGradient(0xFF19222C, 0xFF0C1016);
+        spec.legacyB1 = line1;
+        spec.legacyC1 = !line2.isEmpty() ? line2 : remainSummary;
+        spec.defaultC = line1;
+        return spec;
     }
 
     // ==================================================================
@@ -849,7 +878,7 @@ final class BaiduTransitBridge {
     }
 
     // ==================================================================
-    // 公交 / 地铁解析与推卡
+    // 公交 / 地铁解析与推卡（修复“一直显示到站”与步行衔接段误判）
     // ==================================================================
 
     private static void parseOverview(JSONObject root, TransitSession session) {
@@ -884,6 +913,7 @@ final class BaiduTransitBridge {
 
     private static void addStepIfVehicle(JSONObject stepObj, List<StepInfo> out) {
         final StepInfo info = new StepInfo();
+        info.stepType = stepObj.optInt("type", -1);
         final JSONObject vehicle = stepObj.optJSONObject("vehicle");
         if (vehicle != null) {
             info.lineName = vehicle.optString("name", "").trim();
@@ -906,14 +936,38 @@ final class BaiduTransitBridge {
         }
         final int idx = bind.optInt("step_index", -1);
         if (idx >= 0) {
-            session.stepIndex = idx;
+            if (idx != session.stepIndex) {
+                session.stepIndex = idx;
+                session.maxRemainInStep = -1;
+            }
         }
+        session.stepType = bind.optInt("step_type", session.stepType);
+        session.isStartPoint = bind.optBoolean("is_start_point", false);
+        session.isEndPoint = bind.optBoolean("is_end_point", false);
+        session.isFinalStep = bind.optBoolean("is_final_step", false);
+        session.startPointName = bind.optString("start_point_name", "").trim();
+        session.endPointName = bind.optString("end_point_name", "").trim();
+        session.totalDis = bind.optString("distance", "").trim();
+        session.totalDur = bind.optString("duration", "").trim();
+
         if (bind.has("remain_station_num")) {
-            session.remainStations = bind.optInt("remain_station_num", session.remainStations);
+            final int rem = bind.optInt("remain_station_num", -1);
+            session.remainStations = rem;
+            if (rem > session.maxRemainInStep) {
+                session.maxRemainInStep = rem;
+            }
         }
         final String dis = bind.optString("remain_dis_in_step", "").trim();
         if (!dis.isEmpty()) {
             session.remainDis = dis;
+        }
+        final String startPort = bind.optString("start_port_name", "").trim();
+        if (!startPort.isEmpty()) {
+            session.entrancePort = startPort;
+        }
+        final String endPort = bind.optString("end_port_name", "").trim();
+        if (!endPort.isEmpty()) {
+            session.exitPort = endPort;
         }
         final JSONObject st = bind.optJSONObject("station_info");
         if (st != null) {
@@ -932,8 +986,14 @@ final class BaiduTransitBridge {
             if (st.has("isSubway")) {
                 session.isSubway = st.optBoolean("isSubway", session.isSubway);
             }
-            session.entrancePort = st.optString("entrancePort", "").trim();
-            session.exitPort = st.optString("exitPort", "").trim();
+            final String ep = st.optString("entrancePort", "").trim();
+            if (!ep.isEmpty()) {
+                session.entrancePort = ep;
+            }
+            final String xp = st.optString("exitPort", "").trim();
+            if (!xp.isEmpty()) {
+                session.exitPort = xp;
+            }
         }
     }
 
@@ -984,21 +1044,45 @@ final class BaiduTransitBridge {
     private static void pushTransitCard(ClassLoader cl, TransitSession s, boolean isTransferEvent) {
         final StepInfo curStep = s.currentStep();
         final StepInfo nextStep = s.nextTransitStep();
-        final boolean isSubway = s.isSubway || (curStep != null && curStep.isSubway);
+        final boolean isTransitStep = curStep != null && !curStep.lineName.isEmpty();
+
+        // 若当前处于公交行程的步行衔接段（如步行去上车站 / 下车后步行去目的地）：
+        // 绝不能因 remain_station_num == 0 误判为“公交已到站”！
+        if (!isTransferEvent && !isTransitStep && !s.steps.isEmpty()) {
+            pushTransitWalkStepCard(cl, s, nextStep);
+            return;
+        }
+
+        final StepInfo effectiveStep = isTransitStep ? curStep : s.firstTransitStep();
+        final boolean isSubway = s.isSubway || (effectiveStep != null && effectiveStep.isSubway);
         final int lineColor = isSubway ? 0xFF18C964 : 0xFF009DFF;
-        final String lineName = (curStep != null && !curStep.lineName.isEmpty())
-                ? curStep.lineName : (isSubway ? "地铁" : "公交");
-        final String endName = (curStep != null && !curStep.endName.isEmpty())
-                ? curStep.endName : (nextStep != null ? "换乘站" : "下车站");
+        final String lineName = (effectiveStep != null && !effectiveStep.lineName.isEmpty())
+                ? effectiveStep.lineName : (isSubway ? "地铁" : "公交");
+        final String startName = (effectiveStep != null && !effectiveStep.startName.isEmpty())
+                ? effectiveStep.startName : s.startPointName;
+        final String endName = (effectiveStep != null && !effectiveStep.endName.isEmpty())
+                ? effectiveStep.endName
+                : (!s.endPointName.isEmpty() ? s.endPointName : (nextStep != null ? "换乘站" : "下车站"));
         final boolean hasTransfer = nextStep != null;
 
         final byte[] appIcon = FluidInjector.appIconPng(BaiduTransitHook.BAIDU_MAP_PKG);
         final byte[] icon = appIcon != null
                 ? appIcon : FluidTemplateRouter.drawBadgePng(isSubway ? "铁" : "公", lineColor, 120);
 
-        final boolean isArrived = !isTransferEvent && (s.remainStations == 0
-                || s.bindStatus.contains("ARRIVE") || s.bindStatus.contains("到站")
-                || s.bindStatus.contains("下车"));
+        // 严格判定是否真正到达本段下车站：
+        //   bindStatus == ARRIVE_STATION 仅表示“车辆当前停靠在某站”（含起点站与任意途经站），
+        //   绝不能单独据此判为到站下车！必须满足：
+        //   1) remainStations <= 0（不能 > 0），且不在起点上车站；
+        //   2) is_end_point == true，或当前站名匹配下车站名，或已从 >0 站倒数到 0 站。
+        final boolean atDestStation = sameStationName(s.curStation, endName);
+        final boolean atStartStation = !atDestStation && sameStationName(s.curStation, startName);
+        final boolean isArrived = !isTransferEvent
+                && !s.isStartPoint
+                && !atStartStation
+                && s.remainStations <= 0
+                && (s.isEndPoint
+                || atDestStation
+                || (s.remainStations == 0 && s.maxRemainInStep > 0));
 
         final FluidTemplateSpec spec;
         final String title;
@@ -1056,9 +1140,14 @@ final class BaiduTransitBridge {
             vibFp = 8200;
         } else {
             spec = new FluidTemplateSpec("public-transit", "center:public-transit1");
-            final String curNode = !s.curStation.isEmpty() ? s.curStation : lineName;
+            final String curNode = !s.curStation.isEmpty()
+                    ? s.curStation : (!startName.isEmpty() ? startName : lineName);
             final String midNode = !s.nextStation.isEmpty() ? s.nextStation : endName;
-            final String remainLabel = s.remainStations > 0 ? ("剩" + s.remainStations + "站") : "";
+            final int displayRemain = s.remainStations > 0
+                    ? s.remainStations
+                    : (effectiveStep != null && effectiveStep.stopNum > 0 && atStartStation
+                    ? effectiveStep.stopNum : -1);
+            final String remainLabel = displayRemain > 0 ? ("剩" + displayRemain + "站") : "";
             final String headerRight = !remainLabel.isEmpty()
                     ? (remainLabel + " · 下站" + shortStr(midNode, 6))
                     : ("下一站 " + shortStr(midNode, 8));
@@ -1067,6 +1156,8 @@ final class BaiduTransitBridge {
             final StringBuilder sub = new StringBuilder();
             if (!s.curStation.isEmpty()) {
                 sub.append("当前 ").append(s.curStation);
+            } else if (!startName.isEmpty()) {
+                sub.append("上车站 ").append(startName);
             }
             if (!s.exitPort.isEmpty()) {
                 if (sub.length() > 0) sub.append(" · ");
@@ -1089,7 +1180,7 @@ final class BaiduTransitBridge {
             final int[] colors;
             final boolean[] transfers;
             final int[] types;
-            if (midNode.equals(endName)) {
+            if (sameStationName(midNode, endName)) {
                 nodes = new String[]{shortStr(curNode, 6), shortStr(endName, 6)};
                 colors = new int[]{lineColor, lineColor};
                 transfers = new boolean[]{false, hasTransfer};
@@ -1100,7 +1191,7 @@ final class BaiduTransitBridge {
                 transfers = new boolean[]{false, false, hasTransfer};
                 types = new int[]{0, 1, 2};
             }
-            final boolean isAtStation = s.bindStatus.isEmpty()
+            final boolean isAtStation = s.bindStatus.contains("ARRIVE")
                     || s.bindStatus.contains("IN") || s.bindStatus.contains("AT")
                     || s.bindStatus.contains("停靠");
             spec.transitProcess = new FluidTemplateSpec.TransitProcessSpec(
@@ -1119,10 +1210,45 @@ final class BaiduTransitBridge {
             spec.legacyB1 = title;
             spec.legacyC1 = body;
             spec.defaultC = title;
-            vibFp = transitVibFp(s.remainStations);
+            vibFp = transitVibFp(displayRemain);
         }
 
         injectBusIfChanged(cl, s, title, body, spec, vibFp);
+    }
+
+    /** 公交/地铁行程中的步行衔接段（步行前往上车站或步行前往终点）。 */
+    private static void pushTransitWalkStepCard(ClassLoader cl, TransitSession s, StepInfo nextStep) {
+        final String destName = !s.endPointName.isEmpty()
+                ? s.endPointName
+                : (nextStep != null && !nextStep.startName.isEmpty() ? nextStep.startName : "目的地");
+        final String line1 = (s.isFinalStep && s.isEndPoint)
+                ? "已到达目的地"
+                : ("步行前往 " + shortStr(destName, 8));
+        final String line2 = (nextStep != null && !nextStep.lineName.isEmpty())
+                ? ("随后乘坐 " + nextStep.lineName + (!s.entrancePort.isEmpty() ? (" · " + s.entrancePort) : ""))
+                : (!s.remainDis.isEmpty() ? ("本段剩余 " + s.remainDis) : "步行衔接");
+        final String remainSummary = buildRemainSummary(
+                !s.remainDis.isEmpty() ? ("剩余" + s.remainDis) : s.totalDis,
+                !s.etaText.isEmpty() ? s.etaText : s.totalDur,
+                "步行前往");
+
+        final byte[] arrowPng = FluidTemplateRouter.turnArrowPng("直行");
+        final byte[] appIcon = FluidInjector.appIconPng(BaiduTransitHook.BAIDU_MAP_PKG);
+        final FluidTemplateSpec spec = build2NodeNavSpec(
+                "transit-walk",
+                "walk",
+                line1,
+                line2,
+                remainSummary,
+                s.remainDis,
+                "直行",
+                arrowPng,
+                appIcon,
+                (s.isFinalStep && s.isEndPoint) ? 100 : 0,
+                0xFF2B8CFF
+        );
+        final int vibFp = (s.isFinalStep && s.isEndPoint) ? 8200 : 8100;
+        injectBusIfChanged(cl, s, line1, line2, spec, vibFp);
     }
 
     private static void pushRealtimeCard(ClassLoader cl, TransitSession s) {
@@ -1183,7 +1309,7 @@ final class BaiduTransitBridge {
                                            String title, String body,
                                            FluidTemplateSpec spec, int vibFp) {
         final String renderSig = spec.keyTypes + "|" + title + "|" + body + "|" + spec.indicatorText
-                + "|" + s.remainStations + "|" + s.rtRemainStations;
+                + "|" + s.remainStations + "|" + s.rtRemainStations + "|" + s.stepIndex;
         if (renderSig.equals(s.lastRenderSig)
                 && sCardInjected && BaiduTransitHook.SCENE_BUS.equals(sActiveScene)) {
             return;
@@ -1203,13 +1329,95 @@ final class BaiduTransitBridge {
             s.lastRenderSig = renderSig;
             Log.i(TAG, "[BAIDU_GUIDE_BRIDGE] pushed scene=" + spec.sceneName
                     + ", title=" + title + ", vibrate=" + (notifyLevel == 1)
-                    + " (remain=" + s.remainStations + ", rtRemain=" + s.rtRemainStations + ")");
+                    + " (step=" + s.stepIndex + ", remain=" + s.remainStations
+                    + ", status=" + s.bindStatus + ", endPt=" + s.isEndPoint + ")");
         }
     }
 
     // ==================================================================
-    // 工具方法
+    // 文本拆分与图标工具
     // ==================================================================
+
+    /**
+     * 把步行/骑行导航文案拆成手表双行：
+     * 例如 nextDisInfo="23米", guideInfo="23米后左转，到马路斜对面"
+     * → ["23米后左转", "到马路斜对面"]；
+     * 或 nextDisInfo="50米", guideInfo="左转进入中关村大街"
+     * → ["50米后左转", "进入中关村大街"]。
+     */
+    private static String[] splitNavTwoLines(String nextDisInfo, String guideInfo) {
+        final String nd = nextDisInfo == null ? "" : nextDisInfo.trim();
+        final String g = guideInfo == null ? "" : guideInfo.trim();
+        if (g.isEmpty()) {
+            return new String[]{nd, ""};
+        }
+        // 1) 按逗号/换行/顿号自然分句
+        final String[] sep = g.split("[，,\\n]+", 2);
+        if (sep.length == 2 && !sep[0].trim().isEmpty() && !sep[1].trim().isEmpty()) {
+            String l1 = sep[0].trim();
+            final String l2 = sep[1].trim();
+            if (!nd.isEmpty() && !l1.contains(nd)) {
+                l1 = nd + (l1.startsWith("后") ? "" : "后") + l1;
+            }
+            return new String[]{l1, l2};
+        }
+        // 2) 按“进入 / 到 / 沿 / 朝 / 往”拆出目标道路作为第二行
+        for (String kw : new String[]{"进入", "到", "沿", "朝", "往"}) {
+            final int idx = g.indexOf(kw);
+            if (idx > 1 && idx < g.length() - 1) {
+                String l1 = g.substring(0, idx).trim();
+                final String l2 = g.substring(idx).trim();
+                if (!nd.isEmpty() && !l1.contains(nd)) {
+                    l1 = nd + (l1.startsWith("后") ? "" : "后") + l1;
+                }
+                return new String[]{l1, l2};
+            }
+        }
+        // 3) 无法拆出第二行时，若有独立 nextDisInfo 则前置距离
+        if (!nd.isEmpty() && !g.contains(nd)) {
+            return new String[]{nd + (g.startsWith("后") ? "" : "后") + g, ""};
+        }
+        return new String[]{g, ""};
+    }
+
+    private static String buildRemainSummary(String dis, String time, String fallback) {
+        final String d = dis == null ? "" : dis.trim();
+        final String t = time == null ? "" : time.trim();
+        if (!d.isEmpty() && !t.isEmpty()) {
+            return d + "，" + t;
+        }
+        if (!d.isEmpty()) {
+            return d;
+        }
+        if (!t.isEmpty()) {
+            return t;
+        }
+        return fallback;
+    }
+
+    private static boolean sameStationName(String a, String b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        final String na = normalizeStationName(a);
+        final String nb = normalizeStationName(b);
+        if (na.isEmpty() || nb.isEmpty()) {
+            return false;
+        }
+        return na.equals(nb) || na.contains(nb) || nb.contains(na);
+    }
+
+    private static String normalizeStationName(String s) {
+        String t = s.trim();
+        if (t.endsWith("站") && t.length() > 2) {
+            t = t.substring(0, t.length() - 1);
+        }
+        return t;
+    }
+
+    private static int clampPercent(int pct) {
+        return Math.max(0, Math.min(100, pct));
+    }
 
     private static byte[] decodeOrFallbackArrow(String base64, String fallbackText) {
         if (base64 != null && !base64.isEmpty()) {

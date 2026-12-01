@@ -1300,7 +1300,80 @@ final class FluidTemplateRouter {
 
     /** 绘制 48×48 的进度条滑块图标（D12）。 */
     private static byte[] drawProgressDotPng(int accentColor, String glyph) {
+        if ("骑".equals(glyph)) {
+            return drawNavModeIconPng("bike");
+        }
+        if ("步".equals(glyph)) {
+            return drawNavModeIconPng("walk");
+        }
+        if ("驾".equals(glyph) || "导".equals(glyph)) {
+            return drawNavModeIconPng("car");
+        }
         return drawBadgePng(glyph, accentColor, 48);
+    }
+
+    /**
+     * 绘制手表原生风格的 48×48 透明底白色轮廓出行图标（用于 {@code D12} 2 段进度条上方）：
+     * {@code "bike"}（骑行）/ {@code "walk"}（步行）/ {@code "car"}（驾车）。
+     */
+    static byte[] drawNavModeIconPng(String mode) {
+        try {
+            final int size = 48;
+            final Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            final Canvas canvas = new Canvas(bmp);
+            canvas.drawColor(0x00000000);
+
+            final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+            stroke.setColor(0xFFFFFFFF);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(3.2f);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+
+            final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fill.setColor(0xFFFFFFFF);
+            fill.setStyle(Paint.Style.FILL);
+
+            if ("bike".equals(mode)) {
+                // 骑行剪影：前/后轮 + 车架 + 骑行者头部与躯干
+                canvas.drawCircle(13f, 34f, 7.5f, stroke);
+                canvas.drawCircle(35f, 34f, 7.5f, stroke);
+                canvas.drawLine(13f, 34f, 23f, 22f, stroke);
+                canvas.drawLine(23f, 22f, 32f, 22f, stroke);
+                canvas.drawLine(32f, 22f, 35f, 34f, stroke);
+                canvas.drawLine(23f, 22f, 25f, 33f, stroke);
+                canvas.drawLine(30f, 16f, 34f, 16f, stroke);
+                canvas.drawLine(32f, 16f, 32f, 22f, stroke);
+                canvas.drawCircle(27f, 11f, 3.6f, fill);
+            } else if ("walk".equals(mode)) {
+                // 步行剪影：头部 + 躯干 + 摆臂 + 迈步双腿
+                canvas.drawCircle(25f, 9.5f, 4.2f, fill);
+                canvas.drawLine(24f, 15f, 22f, 27f, stroke);
+                canvas.drawLine(24f, 18f, 15f, 24f, stroke);
+                canvas.drawLine(24f, 18f, 32f, 23f, stroke);
+                canvas.drawLine(22f, 27f, 15f, 40f, stroke);
+                canvas.drawLine(22f, 27f, 31f, 39f, stroke);
+            } else {
+                // 驾车剪影：车身 + 车顶 + 双轮
+                final Path car = new Path();
+                car.moveTo(8f, 28f);
+                car.lineTo(10f, 22f);
+                car.lineTo(15f, 14f);
+                car.lineTo(33f, 14f);
+                car.lineTo(38f, 22f);
+                car.lineTo(40f, 28f);
+                car.lineTo(40f, 34f);
+                car.lineTo(8f, 34f);
+                car.close();
+                canvas.drawPath(car, stroke);
+                canvas.drawLine(11f, 23f, 37f, 23f, stroke);
+                canvas.drawCircle(15f, 35.5f, 3.6f, fill);
+                canvas.drawCircle(33f, 35.5f, 3.6f, fill);
+            }
+            return toPng(bmp);
+        } catch (Throwable t) {
+            return drawBadgePng("导", 0xFF009DFF, 48);
+        }
     }
 
     /** 绘制圆形底 + 居中单字的场景徽章 PNG。 */
