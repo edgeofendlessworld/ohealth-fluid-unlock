@@ -185,13 +185,12 @@ final class BaiduTransitBridge {
         int initialRemainMeters = -1;
         int lastProgress = 0;
 
-        // 实时红绿灯缓存（驾车 / 步行 / 骑行共用）+ 最近一次导航原始 JSON（红绿灯秒数刷新时原地重绘）
+        // 驾车实时红绿灯缓存 + 最近一次驾车导航原始 JSON（红绿灯秒数刷新时原地重绘）
         int trafficDir = -1;
         int trafficColor = -1;
         int trafficCountdown = -1;
         long trafficUpdatedMs = 0L;
         JSONObject lastCarRoot = null;
-        JSONObject lastWalkRoot = null;
 
         // 缓存最近一次解码的 Base64 图标，避免每帧重复解码
         String lastIconBase64 = "";
@@ -212,7 +211,6 @@ final class BaiduTransitBridge {
             trafficCountdown = -1;
             trafficUpdatedMs = 0L;
             lastCarRoot = null;
-            lastWalkRoot = null;
             lastIconBase64 = "";
             lastIconPng = null;
         }
@@ -382,9 +380,6 @@ final class BaiduTransitBridge {
                     case BaiduTransitHook.SCENE_WALK:
                         handleWalkBikeBroadcast(cl, new JSONObject(json));
                         return;
-                    case BaiduTransitHook.SCENE_WALK_TRAFFIC:
-                        handleWalkTrafficBroadcast(cl, new JSONObject(json));
-                        return;
                     case BaiduTransitHook.SCENE_CAR:
                         handleCarBroadcast(cl, new JSONObject(json));
                         return;
@@ -444,7 +439,6 @@ final class BaiduTransitBridge {
 
     private static void removeGuideCard(ClassLoader cl, String reason) {
         cancelRemovalGrace();
-        FluidInjector.sRedLightTickActive = false;
         final boolean wasInjected = sCardInjected;
         sCardInjected = false;
         sActiveScene = "";
@@ -516,38 +510,8 @@ final class BaiduTransitBridge {
     }
 
     // ==================================================================
-    // 场景 2：步行 / 骑行（ExtGuideInfo + WNaviGuidance 红绿灯读秒）
+    // 场景 2：步行 / 骑行（ExtGuideInfo）
     // ==================================================================
-
-    private static void handleWalkTrafficBroadcast(ClassLoader cl, JSONObject root) {
-        final int showType = root.optInt("showType", -1);
-        final int status = root.has("lightStatus")
-                ? root.optInt("lightStatus", -1)
-                : root.optInt("color", -1);
-        final int dir = root.has("lightType")
-                ? root.optInt("lightType", -1)
-                : root.optInt("direction", -1);
-        final int countdown = root.has("countDown")
-                ? root.optInt("countDown", -1)
-                : root.optInt("countdownTime", -1);
-        final boolean changed = dir != sNavSession.trafficDir
-                || status != sNavSession.trafficColor
-                || countdown != sNavSession.trafficCountdown;
-        sNavSession.trafficDir = dir;
-        sNavSession.trafficColor = status;
-        sNavSession.trafficCountdown = countdown;
-        sNavSession.trafficUpdatedMs = System.currentTimeMillis();
-
-        if (changed) {
-            Log.i(TAG, "[BAIDU_GUIDE_BRIDGE] walk_traffic: showType=" + showType
-                    + ", status=" + status + ", dir=" + dir + ", countdown=" + countdown
-                    + ", activeScene=" + sActiveScene);
-        }
-        if (changed && BaiduTransitHook.SCENE_WALK.equals(sActiveScene)
-                && sNavSession.lastWalkRoot != null) {
-            handleWalkBikeBroadcast(cl, sNavSession.lastWalkRoot);
-        }
-    }
 
     private static void handleWalkBikeBroadcast(ClassLoader cl, JSONObject root) {
         final String guideInfo = root.optString("guideInfo", "").trim();
@@ -569,19 +533,14 @@ final class BaiduTransitBridge {
             sNavSession.reset();
             sNavSession.mode = mode;
         }
-        sNavSession.lastWalkRoot = root;
         sLastActiveMs = System.currentTimeMillis();
 
         // 按手表原生导航卡片双行拆分：
         //   B1 = 距离 + 转向动作（如 "23米后左转"）
-        //   C1/C2 = 目标道路/补充指引（如 "到马路斜对面" / "进入中关村大街 · 红灯25秒"）
+        //   C1/C2 = 目标道路/补充指引（如 "到马路斜对面"）
         final String[] lines = splitNavTwoLines(nextDisInfo, guideInfo);
         final String line1 = lines[0];
-        String line2 = lines[1];
-        final String trafficText = sNavSession.activeTrafficSummary();
-        if (!trafficText.isEmpty()) {
-            line2 = line2.isEmpty() ? trafficText : (line2 + " · " + trafficText);
-        }
+        final String line2 = lines[1];
 
         // 底部进度条左侧文案：剩余距离 + 剩余时间（如 "剩余2km，约9分钟"）
         final String remainSummary = buildRemainSummary(disInfo, timeInfo, isBike ? "骑行导航中" : "步行导航中");
@@ -623,7 +582,6 @@ final class BaiduTransitBridge {
         final byte[] arrowPng = decodeOrFallbackArrow(iconBase64, guideInfo.isEmpty() ? line1 : guideInfo);
         final byte[] appIcon = FluidInjector.appIconPng(BaiduTransitHook.BAIDU_MAP_PKG);
 
-        final int redSec = sNavSession.activeRedLightSeconds();
         final FluidTemplateSpec spec = build2NodeNavSpec(
                 isBike ? "baidu-bike" : "baidu-walk",
                 mode,
@@ -636,11 +594,11 @@ final class BaiduTransitBridge {
                 appIcon,
                 progress,
                 0xFF2B8CFF,
-                redSec
+                0
         );
 
         final String renderSig = mode + "|" + line1 + "|" + line2 + "|" + remainSummary
-                + "|" + progress + "|" + redSec
+                + "|" + progress
                 + "|" + (iconBase64.isEmpty() ? "" : iconBase64.hashCode());
         pushNavCard(cl, BaiduTransitHook.SCENE_WALK, line1,
                 line2.isEmpty() ? remainSummary : line2, spec,
@@ -789,20 +747,25 @@ final class BaiduTransitBridge {
         }
 
         final String turnLabel = FluidTemplateRouter.turnLabel(turnSearchText);
-        spec.indicatorText = !distText.isEmpty() ? shortStr(distText, 8)
+        final String baseIndicator = !distText.isEmpty() ? shortStr(distText, 8)
                 : (!turnLabel.isEmpty() ? turnLabel : shortStr(line1, 6));
+        // 手表端 Le6/w#l 仅比较主指示文案 B (Lb6/c.e) 是否变化来判定 contentChanged，
+        // 停车等红灯时 B（如 "1.3公里"）静止不变、仅 B0（如 "6秒"→"5秒"）在变；
+        // 在红灯读秒期间为 B 交替追加不可见零宽空格 \u200B（视觉 0px 无变化），
+        // 确保 OPPO 健康 Ljg0/f#m（updateIndicator=2）与手表端 Le6/w#l（contentChanged=true）
+        // 每秒都识别到内容变化并立即重绘展开指示窗。
+        spec.indicatorText = (!baseIndicator.isEmpty() && redLightSeconds > 0 && (redLightSeconds & 1) == 1)
+                ? (baseIndicator + "\u200B")
+                : baseIndicator;
         if (!spec.indicatorText.isEmpty()) {
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         }
-        // 红灯倒计时：在手表桌面指示窗详细展开右侧（B0）附加醒目红色秒数（仅显示秒，如 "25秒"）
+        // 红灯倒计时：在手表桌面指示窗详细展开右侧（B0）附加醒目红色纯秒数（如 "6秒"）
         if (redLightSeconds > 0) {
             final String secStr = redLightSeconds + "秒";
             spec.addText("B0", secStr, 0xFFFF4D4F, 0);
             spec.indicatorRightText = secStr;
             spec.indicatorRightColor = 0xFFFF4D4F;
-            FluidInjector.sRedLightTickActive = true;
-        } else {
-            FluidInjector.sRedLightTickActive = false;
         }
 
         // 详细弧形视窗与简略视窗优先显示真实转向箭头，不前置应用 logo

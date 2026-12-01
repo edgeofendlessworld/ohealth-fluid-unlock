@@ -157,12 +157,6 @@ final class DexKitResolver {
             putIfFound(result, "cruise_to_json", findMethod(bridge,
                     MethodMatcher.create().paramCount(1).returnType("java.lang.String")
                             .usingStrings("countdownTime", "roadName", "deeplink", "lights")));
-            putIfFound(result, "walk_get_traffic", findMethod(bridge,
-                    MethodMatcher.create().paramCount(0).returnType("java.lang.String")
-                            .usingStrings("WNaviGuidance.getTrafficLightOutData")));
-            putIfFound(result, "walk_set_traffic", findMethod(bridge,
-                    MethodMatcher.create().paramCount(1)
-                            .usingStrings("WNaviGuidance.setEnableTrafficLightOutData enable=")));
             putIfFound(result, "utils_to_json", findMethod(bridge,
                     MethodMatcher.create()
                             .declaredClass("com.baidu.baidumaps.desktopwidget.walkinfo.ExtGuideInfoUtils")

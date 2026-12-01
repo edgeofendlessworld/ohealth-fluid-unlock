@@ -283,34 +283,6 @@ public final class FluidUnlockModule extends XposedModule {
         } catch (Throwable t) {
             logSoft("hookForceIndicator", cls + "#isDuplicateFluidSeedingCard", t);
         }
-
-        // 路径 2（6.11.10+ 通用 protobuf 入口，不依赖混淆名）：
-        // 手表端 Le6/r#b 把 fluid_show_anim_state (= updateIndicator==2) 写入 SharedPreferences，
-        // 当连续多秒红灯读秒都发送 updateIndicator=2 且 fluid_info_key 不变时，手表端 Sp 监听因值未变化
-        // 不会触发 Lw6/o#i(FLUID) -> IndicatorView.setupMixedContent()，导致展开态秒数停滞。
-        // 在红灯读秒活跃期间对出站 updateIndicator==2 交替翻转为 2 / 1（1 同样会执行 setupMixedContent + invalidate），
-        // 迫使手表每秒都收到状态变化并原地重绘展开指示窗。
-        final String protoBuilderCls =
-                "com.heytap.health.watch.notification.SeedingCardStyleProto$Builder";
-        try {
-            final Class<?> bc = Class.forName(protoBuilderCls, false, cl);
-            final Method setUpd = bc.getDeclaredMethod("setUpdateIndicator", int.class);
-            setUpd.setAccessible(true);
-            final java.util.concurrent.atomic.AtomicBoolean alt =
-                    new java.util.concurrent.atomic.AtomicBoolean(false);
-            hook(setUpd).intercept(chain -> {
-                final Object arg0 = chain.getArg(0);
-                if (FluidInjector.sRedLightTickActive && Integer.valueOf(2).equals(arg0)) {
-                    final int nextVal = alt.getAndSet(!alt.get()) ? 1 : 2;
-                    return chain.proceed(new Object[]{nextVal});
-                }
-                return chain.proceed();
-            });
-            log(Log.INFO, TAG, "hooked indicator: " + protoBuilderCls
-                    + "#setUpdateIndicator(int) (red-light live refresh)");
-        } catch (Throwable t) {
-            logSoft("hookForceIndicator", protoBuilderCls + "#setUpdateIndicator", t);
-        }
     }
 
     /**
