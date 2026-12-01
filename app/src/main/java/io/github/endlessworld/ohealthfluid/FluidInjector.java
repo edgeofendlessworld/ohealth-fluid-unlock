@@ -313,7 +313,7 @@ final class FluidInjector {
         }
     }
 
-    private static Context appContext() {
+    static Context appContext() {
         try {
             final Class<?> at = Class.forName("android.app.ActivityThread");
             final Object thread = at.getMethod("currentActivityThread").invoke(null);

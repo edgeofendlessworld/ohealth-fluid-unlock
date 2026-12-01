@@ -68,7 +68,12 @@ public final class FluidUnlockModule extends XposedModule {
 
     @Override
     public void onPackageReady(PackageReadyParam param) {
-        if (!TARGET_PKG.equals(param.getPackageName())) {
+        final String pkg = param.getPackageName();
+        if (BaiduTransitHook.BAIDU_MAP_PKG.equals(pkg)) {
+            BaiduTransitHook.install(param, this);
+            return;
+        }
+        if (!TARGET_PKG.equals(pkg)) {
             return;
         }
 
@@ -99,6 +104,9 @@ public final class FluidUnlockModule extends XposedModule {
 
         // 方案 A 第二步：把白名单应用的通知桥接成流体云卡片
         NotificationBridge.install(cl, this);
+
+        // 百度地图公交/地铁结构化实时引导桥接（接收 BaiduTransitHook 定向广播）
+        BaiduTransitBridge.install(cl, this);
 
         log(Log.INFO, TAG, "hook installation finished; watch for [GATE]/[OBS] lines");
         log(Log.INFO, TAG, "==================================================");

@@ -248,6 +248,13 @@ final class NotificationBridge {
             return;
         }
 
+        // 百度地图公交/地铁结构化实时引导活跃期间，压制百度地图的普通公交通知，避免同一趟车弹出两张卡互相覆盖
+        if (BaiduTransitHook.BAIDU_MAP_PKG.equals(targetPkg)
+                && BaiduTransitBridge.isActive()
+                && FluidTemplateRouter.looksLikePublicTransit(targetPkg, title + " " + body)) {
+            return;
+        }
+
         if (isDuplicate(sbn, title, body)) {
             return;
         }

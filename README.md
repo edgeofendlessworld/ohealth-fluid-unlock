@@ -169,8 +169,8 @@ gradle assembleRelease
 
 ## 四、使用
 
-1. 在 LSPosed 中安装 APK，**勾选作用域 `OPPO 健康`**（`scope.list` 已内置，通常会自动选中）；
-2. 强制停止并重新打开 OPPO 健康；
+1. 在 LSPosed 中安装 APK，**勾选作用域 `OPPO 健康`（以及如需百度地图公交/地铁真实逐站信息，一并勾选 `百度地图`）**（`scope.list` 已内置，通常会自动选中）；
+2. 强制停止并重新打开 OPPO 健康（及百度地图）；
 3. 查看 LSPosed 日志，过滤标签 `OHealthFluidUnlock`。
 
 ### 日志含义

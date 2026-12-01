@@ -882,7 +882,7 @@ final class FluidTemplateRouter {
                 || text.contains("起飞") || text.contains("发车"));
     }
 
-    private static boolean looksLikePublicTransit(String pkg, String text) {
+    static boolean looksLikePublicTransit(String pkg, String text) {
         if (TRANSIT_LINE_PATTERN.matcher(text).find()) {
             return true;
         }
@@ -1287,7 +1287,7 @@ final class FluidTemplateRouter {
     }
 
     /** 绘制圆形底 + 居中单字的场景徽章 PNG。 */
-    private static byte[] drawBadgePng(String glyph, int bgColor, int size) {
+    static byte[] drawBadgePng(String glyph, int bgColor, int size) {
         try {
             final Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
             final Canvas canvas = new Canvas(bmp);
