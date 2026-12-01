@@ -36,6 +36,9 @@ final class NotificationBridge {
     /** 我们真正注入过的卡片 key → 实际注入给 OPPO 健康的白名单包名（用于撤销，兼容智能助理代理包名映射）。 */
     private static final java.util.Map<String, String> INJECTED_PKG = new java.util.HashMap<>();
 
+    /** 卡片 key → 注入时使用的 sbnId（供 BaiduTransitBridge 接管时精准清理旧通知卡片）。 */
+    private static final java.util.Map<String, Integer> INJECTED_ID = new java.util.HashMap<>();
+
     /** 非导航场景的状态指纹：{@code pkg|id|tag → spec.stateFingerprint}。 */
     private static final java.util.Map<String, Integer> MANEUVER = new java.util.HashMap<>();
 
@@ -248,10 +251,12 @@ final class NotificationBridge {
             return;
         }
 
-        // 百度地图公交/地铁结构化实时引导活跃期间，压制百度地图的普通公交通知，避免同一趟车弹出两张卡互相覆盖
+        // 百度地图公交/地铁结构化实时引导活跃期间，无条件压制百度地图的全部通知桥接，
+        // 避免老的通知解析（步行衔接/公交通知/导航占位）把直接获取的实时站点卡片覆盖掉。
         if (BaiduTransitHook.BAIDU_MAP_PKG.equals(targetPkg)
-                && BaiduTransitBridge.isActive()
-                && FluidTemplateRouter.looksLikePublicTransit(targetPkg, title + " " + body)) {
+                && BaiduTransitBridge.isActive()) {
+            Log.d(TAG, "[BRIDGE] suppressed BaiduMap notification while BaiduTransitBridge is active: "
+                    + title);
             return;
         }
 
@@ -296,6 +301,7 @@ final class NotificationBridge {
         if (FluidInjector.inject(cl, targetPkg, title, body, spec, sbn.getId(), notifyLevel)) {
             synchronized (INJECTED_PKG) {
                 INJECTED_PKG.put(key, targetPkg);
+                INJECTED_ID.put(key, sbn.getId());
             }
             Log.i(TAG, "[BRIDGE] scene=" + spec.sceneName + ", type=" + spec.keyTypes
                     + ", vibrate=" + shouldVibrate
@@ -417,6 +423,54 @@ final class NotificationBridge {
         }
     }
 
+    /**
+     * 清理某个目标包名此前通过老通知桥接注入的所有卡片（例如百度公交/地铁结构化引导接管时）。
+     */
+    static void clearPackage(ClassLoader cl, String targetPkg) {
+        if (targetPkg == null || targetPkg.isEmpty()) {
+            return;
+        }
+        final java.util.List<String> keysToRemove = new java.util.ArrayList<>();
+        final java.util.List<Integer> idsToRemove = new java.util.ArrayList<>();
+        synchronized (INJECTED_PKG) {
+            for (java.util.Map.Entry<String, String> e : INJECTED_PKG.entrySet()) {
+                if (targetPkg.equals(e.getValue())) {
+                    keysToRemove.add(e.getKey());
+                    final Integer id = INJECTED_ID.get(e.getKey());
+                    if (id != null) {
+                        idsToRemove.add(id);
+                    }
+                }
+            }
+            for (String k : keysToRemove) {
+                INJECTED_PKG.remove(k);
+                INJECTED_ID.remove(k);
+            }
+        }
+        if (keysToRemove.isEmpty()) {
+            return;
+        }
+        synchronized (LAST_SIG) {
+            for (String k : keysToRemove) {
+                LAST_SIG.remove(k);
+            }
+        }
+        synchronized (MANEUVER) {
+            for (String k : keysToRemove) {
+                MANEUVER.remove(k);
+            }
+        }
+        synchronized (NAV_STATE) {
+            for (String k : keysToRemove) {
+                NAV_STATE.remove(k);
+            }
+        }
+        for (int id : idsToRemove) {
+            Log.i(TAG, "[BRIDGE] clearing stale notification card: pkg=" + targetPkg + ", id=" + id);
+            FluidInjector.remove(cl, targetPkg, id);
+        }
+    }
+
     /** 源通知被移除 → 手表上的卡也要撤掉，否则会留一张关不掉的僵尸卡。 */
     private static void handleRemoved(ClassLoader cl, StatusBarNotification sbn) {
         final String pkg = sbn.getPackageName();
@@ -427,6 +481,7 @@ final class NotificationBridge {
         final String targetPkg;
         synchronized (INJECTED_PKG) {
             targetPkg = INJECTED_PKG.remove(key);
+            INJECTED_ID.remove(key);
         }
         synchronized (LAST_SIG) {
             LAST_SIG.remove(key);

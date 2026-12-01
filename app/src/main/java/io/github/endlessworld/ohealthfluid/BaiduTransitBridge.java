@@ -227,6 +227,7 @@ final class BaiduTransitBridge {
                 switch (type) {
                     case 1: // NAV_START
                         sSession.reset();
+                        NotificationBridge.clearPackage(cl, BaiduTransitHook.BAIDU_MAP_PKG);
                         return;
                     case 2: // OVERVIEW
                         parseOverview(root, sSession);
@@ -604,6 +605,10 @@ final class BaiduTransitBridge {
             return;
         }
         final boolean first = !s.injected;
+        if (first) {
+            // 首次接管前先清掉老通知桥接可能提前发出的百度地图卡片，防止双卡或覆盖
+            NotificationBridge.clearPackage(cl, BaiduTransitHook.BAIDU_MAP_PKG);
+        }
         final boolean vibChanged = s.injected && vibFp != s.lastVibFp && vibFp != 8100;
         final int notifyLevel = (first || vibChanged) ? 1 : 0;
 
