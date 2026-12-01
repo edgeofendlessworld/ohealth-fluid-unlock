@@ -229,6 +229,16 @@ final class FluidInjector {
         if (!spec.indicatorText.isEmpty()) {
             fluidData.putString("B", spec.indicatorText);
         }
+        if (!spec.indicatorRightText.isEmpty()) {
+            fluidData.putString("B0", spec.indicatorRightText);
+            if (spec.indicatorRightColor != 0) {
+                fluidData.putInt("B0_COLOR", spec.indicatorRightColor);
+            }
+        }
+        if (spec.countDownTargetMs > 0L) {
+            fluidData.putLong("KEY_COUNT_TIME", spec.countDownTargetMs);
+            fluidData.putBoolean("KEY_COUNT_TIME_START", spec.countDownStart);
+        }
 
         final Bundle extras = new Bundle();
         extras.putString("sbn_package", pkg);

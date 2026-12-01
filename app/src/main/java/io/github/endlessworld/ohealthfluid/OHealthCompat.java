@@ -46,7 +46,35 @@ final class OHealthCompat {
             "jg0.f",
     };
 
+    private static volatile java.util.Map<String, DexKitResolver.TargetMethod> sDexKitTargets;
+
     private OHealthCompat() {
+    }
+
+    private static java.util.Map<String, DexKitResolver.TargetMethod> dexKitTargets() {
+        if (sDexKitTargets == null) {
+            synchronized (OHealthCompat.class) {
+                if (sDexKitTargets == null) {
+                    sDexKitTargets = DexKitResolver.resolveOHealthTargets(FluidInjector.appContext());
+                }
+            }
+        }
+        return sDexKitTargets;
+    }
+
+    static Method resolveConvertFluidNew(ClassLoader cl) {
+        final Class<?> conv = findFirstClass(cl, CONVERTER_WORKER_CLASSES);
+        if (conv != null) {
+            for (Method m : conv.getDeclaredMethods()) {
+                if (("convertFluidNew".equals(m.getName()) || "f".equals(m.getName()))
+                        && m.getParameterCount() == 3) {
+                    m.setAccessible(true);
+                    return m;
+                }
+            }
+        }
+        final DexKitResolver.TargetMethod tm = dexKitTargets().get("convert_fluid_new");
+        return DexKitResolver.loadMethod(cl, tm);
     }
 
     /** 依次尝试加载候选类，返回第一个存在的 Class；全部缺失返回 null。 */
@@ -100,12 +128,22 @@ final class OHealthCompat {
      */
     static Object[] resolveDoInject(ClassLoader cl) {
         final Class<?> cls = findFirstClass(cl, EXTERNAL_INJECTOR_CLASSES);
-        if (cls == null) {
-            return null;
+        if (cls != null) {
+            final Object inst = getSingleton(cls);
+            final Method m = findFirstMethod(cls, new String[]{"doInject", "a"}, Bundle.class);
+            if (inst != null && m != null) {
+                return new Object[]{inst, m};
+            }
         }
-        final Object inst = getSingleton(cls);
-        final Method m = findFirstMethod(cls, new String[]{"doInject", "a"}, Bundle.class);
-        return (inst != null && m != null) ? new Object[]{inst, m} : null;
+        final DexKitResolver.TargetMethod tm = dexKitTargets().get("do_inject");
+        final Method m = DexKitResolver.loadMethod(cl, tm, Bundle.class);
+        if (m != null) {
+            final Object inst = getSingleton(m.getDeclaringClass());
+            if (inst != null) {
+                return new Object[]{inst, m};
+            }
+        }
+        return null;
     }
 
     /**
@@ -114,12 +152,22 @@ final class OHealthCompat {
      */
     static Object[] resolveDoRemove(ClassLoader cl) {
         final Class<?> cls = findFirstClass(cl, EXTERNAL_INJECTOR_CLASSES);
-        if (cls == null) {
-            return null;
+        if (cls != null) {
+            final Object inst = getSingleton(cls);
+            final Method m = findFirstMethod(cls, new String[]{"doRemove", "b"}, Bundle.class);
+            if (inst != null && m != null) {
+                return new Object[]{inst, m};
+            }
         }
-        final Object inst = getSingleton(cls);
-        final Method m = findFirstMethod(cls, new String[]{"doRemove", "b"}, Bundle.class);
-        return (inst != null && m != null) ? new Object[]{inst, m} : null;
+        final DexKitResolver.TargetMethod tm = dexKitTargets().get("do_remove");
+        final Method m = DexKitResolver.loadMethod(cl, tm, Bundle.class);
+        if (m != null) {
+            final Object inst = getSingleton(m.getDeclaringClass());
+            if (inst != null) {
+                return new Object[]{inst, m};
+            }
+        }
+        return null;
     }
 
     /**

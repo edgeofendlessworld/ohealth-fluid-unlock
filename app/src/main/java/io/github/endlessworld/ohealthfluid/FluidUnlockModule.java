@@ -105,11 +105,37 @@ public final class FluidUnlockModule extends XposedModule {
         // 方案 A 第二步：把白名单应用的通知桥接成流体云卡片
         NotificationBridge.install(cl, this);
 
-        // 百度地图公交/地铁结构化实时引导桥接（接收 BaiduTransitHook 定向广播）
+        // 百度地图全场景结构化实时引导桥接（接收 BaiduTransitHook 定向广播）
         BaiduTransitBridge.install(cl, this);
+
+        // 仅在关键 Hook 失效（应用更新导致混淆名变化且 DexKit 兜底也未命中）时发一次系统通知
+        scheduleOHealthHealthCheck(cl);
 
         log(Log.INFO, TAG, "hook installation finished; watch for [GATE]/[OBS] lines");
         log(Log.INFO, TAG, "==================================================");
+    }
+
+    private void scheduleOHealthHealthCheck(ClassLoader cl) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            try {
+                final android.content.Context ctx = FluidInjector.appContext();
+                if (ctx == null) {
+                    return;
+                }
+                final java.util.List<String> failed = new java.util.ArrayList<>();
+                if (OHealthCompat.resolveDoInject(cl) == null) {
+                    failed.add("ExternalFluidCloudInjector#doInject");
+                }
+                if (OHealthCompat.resolveDoRemove(cl) == null) {
+                    failed.add("ExternalFluidCloudInjector#doRemove");
+                }
+                if (OHealthCompat.resolveConvertFluidNew(cl) == null) {
+                    failed.add("ConverterWorker#convertFluidNew");
+                }
+                HookAlertNotifier.notifyIfFailed(ctx, "OPPO 健康", TARGET_PKG, failed);
+            } catch (Throwable ignored) {
+            }
+        }, 4000L);
     }
 
     // ------------------------------------------------------------------
@@ -288,26 +314,24 @@ public final class FluidUnlockModule extends XposedModule {
             logSoft("hookNotifyLevel", cls + "#normalizeFluidBundle", t);
         }
 
-        // 路径 2（6.11.10+）：normalizeFluidBundle 已内联进 external.a.a，
+        // 路径 2（6.11.10+ / DexKit 动态定位）：normalizeFluidBundle 已内联进 external.a.a，
         // 直接在 ConverterWorker (jg0.f#f) 读取 KEY_NOTIFY_LEVEL 之前改写 Bundle。
         try {
-            final Class<?> conv = Class.forName("jg0.f", false, cl);
-            for (Method m : conv.getDeclaredMethods()) {
-                if ("f".equals(m.getName()) && m.getParameterCount() == 3) {
-                    m.setAccessible(true);
-                    hook(m).intercept(chain -> {
-                        final Object arg1 = chain.getArg(1);
-                        if (arg1 instanceof Bundle) {
-                            applyDesiredNotifyLevel((Bundle) arg1);
-                        }
-                        return chain.proceed();
-                    });
-                    log(Log.INFO, TAG, "hooked level : jg0.f#f (6.11.10+)");
-                    break;
-                }
+            final Method convM = OHealthCompat.resolveConvertFluidNew(cl);
+            if (convM != null) {
+                convM.setAccessible(true);
+                hook(convM).intercept(chain -> {
+                    final Object arg1 = chain.getArg(1);
+                    if (arg1 instanceof Bundle) {
+                        applyDesiredNotifyLevel((Bundle) arg1);
+                    }
+                    return chain.proceed();
+                });
+                log(Log.INFO, TAG, "hooked level : " + convM.getDeclaringClass().getName()
+                        + "#" + convM.getName());
             }
         } catch (Throwable t) {
-            logSoft("hookNotifyLevel", "jg0.f#f", t);
+            logSoft("hookNotifyLevel", "ConverterWorker#convertFluidNew", t);
         }
     }
 

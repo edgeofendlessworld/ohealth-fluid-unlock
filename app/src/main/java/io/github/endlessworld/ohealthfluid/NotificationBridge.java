@@ -30,6 +30,14 @@ final class NotificationBridge {
     private static final String NLS =
             "com.heytap.health.watch.commonnotification.HeytapNotificationListenerService";
 
+    private static final String MIUI_FOCUS_PROXY_PKG = "com.miui.personalassistant";
+
+    /**
+     * 只监听并处理的目标应用白名单缓存（O(1) 过滤）：
+     * 其余无关应用的通知在入口直接丢弃，不做反射、不展开 RemoteViews、不加锁。
+     */
+    private static volatile Set<String> sTrackedPackages;
+
     /** 最近一次注入的内容签名：{@code pkg|id|tag → title\u0001text}，用于丢掉完全相同的重复回调。 */
     private static final java.util.Map<String, String> LAST_SIG = new java.util.HashMap<>();
 
@@ -215,13 +223,61 @@ final class NotificationBridge {
         }
     }
 
+    private static boolean isTrackedPackage(ClassLoader cl, String pkg) {
+        if (pkg == null || pkg.isEmpty() || "com.heytap.health".equals(pkg)) {
+            return false;
+        }
+        Set<String> set = sTrackedPackages;
+        if (set == null) {
+            set = buildTrackedPackages(cl);
+            sTrackedPackages = set;
+        }
+        return set.contains(pkg);
+    }
+
+    private static Set<String> buildTrackedPackages(ClassLoader cl) {
+        final Set<String> set = new HashSet<>();
+        set.add(MIUI_FOCUS_PROXY_PKG);
+        try {
+            final Object def = OHealthCompat.getDefaultApps(cl);
+            if (def instanceof java.util.Collection) {
+                for (Object item : (java.util.Collection<?>) def) {
+                    if (item instanceof String && !((String) item).isEmpty()) {
+                        set.add((String) item);
+                    }
+                }
+            }
+            final Object map = OHealthCompat.getSupportAppsMap(cl);
+            if (map instanceof java.util.Map) {
+                for (Object k : ((java.util.Map<?, ?>) map).keySet()) {
+                    if (k instanceof String && !((String) k).isEmpty()) {
+                        set.add((String) k);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        // 兜底常用白名单，防止应用初始化前首帧为空
+        final String[] fallback = {
+                "com.baidu.BaiduMap", "com.autonavi.minimap",
+                "com.sdu.didi.psnger", "com.jingyao.easybike",
+                "me.ele", "com.sankuai.meituan", "com.sankuai.meituan.takeoutnew",
+                "com.MobileTicket", "com.crgt.ilife", "com.umetrip.android.msky.app",
+                "com.jingdong.app.mall", "com.taobao.taobao", "com.eg.android.AlipayGphone",
+                "com.pupumall.customer", "com.taobao.movie.android", "cn.damai",
+        };
+        for (String p : fallback) {
+            set.add(p);
+        }
+        set.remove("com.heytap.health");
+        Log.i(TAG, "[BRIDGE] tracked packages cached: " + set.size());
+        return set;
+    }
+
     private static void handle(ClassLoader cl, StatusBarNotification sbn) {
         final String pkg = sbn.getPackageName();
-        if (pkg == null || pkg.isEmpty()) {
-            return;
-        }
-        // 跳过自己，避免递归
-        if ("com.heytap.health".equals(pkg)) {
+        // 第一道 O(1) 闸门：只处理白名单目标应用与智能助理，其余应用一律直接跳过
+        if (!isTrackedPackage(cl, pkg)) {
             return;
         }
         // 只处理带内容的通知
@@ -230,12 +286,24 @@ final class NotificationBridge {
             return;
         }
 
-        // 是否为小米智能助理（com.miui.personalassistant）等系统代理发出的 HyperOS 焦点通知：
-        // 在 HyperOS 上，12306 高铁、航旅航班、快递、取餐码等富焦点卡片常由智能助理代理发送，
-        // 源包名不在 OPPO 健康白名单内，需要按内容映射成对应的白名单目标包名。
-        final boolean isFocusProxy = "com.miui.personalassistant".equals(pkg)
+        // 百度地图非打车通知快速通道：先检查标准 extras，非打车直接跳过（不展开 RemoteViews）
+        if (BaiduTransitHook.BAIDU_MAP_PKG.equals(pkg)) {
+            final Bundle ex = n.extras;
+            final String quickTitle = ex != null ? String.valueOf(ex.getCharSequence(Notification.EXTRA_TITLE, "")) : "";
+            final String quickText = ex != null ? String.valueOf(ex.getCharSequence(Notification.EXTRA_TEXT, "")) : "";
+            final String quickTicker = n.tickerText != null ? n.tickerText.toString() : "";
+            if (!FluidTemplateRouter.isBaiduTaxiNotification(quickTitle, quickText + " " + quickTicker)
+                    && !hasHyperOsFocusExtras(ex)) {
+                return;
+            }
+        }
+
+        final boolean isFocusProxy = MIUI_FOCUS_PROXY_PKG.equals(pkg)
                 && hasHyperOsFocusExtras(n.extras);
-        final boolean directlyWhitelisted = FluidInjector.isWhitelisted(cl, pkg);
+        if (MIUI_FOCUS_PROXY_PKG.equals(pkg) && !isFocusProxy) {
+            return;
+        }
+        final boolean directlyWhitelisted = !isFocusProxy && FluidInjector.isWhitelisted(cl, pkg);
         if (!directlyWhitelisted && !isFocusProxy) {
             return;
         }
@@ -475,7 +543,7 @@ final class NotificationBridge {
     /** 源通知被移除 → 手表上的卡也要撤掉，否则会留一张关不掉的僵尸卡。 */
     private static void handleRemoved(ClassLoader cl, StatusBarNotification sbn) {
         final String pkg = sbn.getPackageName();
-        if (pkg == null || pkg.isEmpty() || "com.heytap.health".equals(pkg)) {
+        if (!isTrackedPackage(cl, pkg)) {
             return;
         }
         // 百度地图非打车场景由 BaiduTransitBridge 直接推卡：当百度地图被划掉/强杀时，

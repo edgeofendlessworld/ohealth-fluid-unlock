@@ -35,6 +35,14 @@ final class FluidTemplateSpec {
     /** 桌面流体指示窗文本（同步写入 {@code B} 槽位与旧协议扁平键）。 */
     String indicatorText = "";
 
+    /** 桌面流体指示窗右侧副文本（同步写入 {@code B0} 与 {@code B0_COLOR}）。 */
+    String indicatorRightText = "";
+    int indicatorRightColor;
+
+    /** 手表原生倒计时目标时间戳（ms，写入 {@code KEY_COUNT_TIME}，让展开态弧形指示窗本地每秒自动跳动）。 */
+    long countDownTargetMs;
+    boolean countDownStart;
+
     /**
      * 为 true 时禁止 {@link FluidInjector} 把 {@code A1}（应用 logo）自动补进 {@code A} 槽位，
      * 使顶部详细弧形视窗不显示应用 logo，仅在收起后的简略视窗里显示 {@code A1} 应用 logo。

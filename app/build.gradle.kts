@@ -69,4 +69,6 @@ android {
 dependencies {
     // libxposed 现代 API（仅编译期，运行时由框架提供）
     compileOnly("io.github.libxposed:api:102.0.0")
+    // DexKit：应用更新混淆名变更后按字符串与签名自动定位并缓存
+    implementation("org.luckypray:dexkit:2.0.2")
 }
