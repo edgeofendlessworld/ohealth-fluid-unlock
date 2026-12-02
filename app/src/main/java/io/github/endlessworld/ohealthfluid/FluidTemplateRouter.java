@@ -523,25 +523,34 @@ final class FluidTemplateRouter {
                 ? new String[]{"揽收", "运输", "派送"}
                 : new String[]{"接单", "取货", "送达"};
 
+        final String focusTitle = (focus != null && !focus.title.isEmpty()) ? focus.title.trim() : "";
+        final String focusIsland = focus != null ? focus.islandText.trim() : "";
+        final String statusAll = focusTitle + " " + focusIsland + " " + all;
+
         final int step;
         final int percent;
         final String stageTag;
-        if (all.contains("已送达") || all.contains("已签收") || all.contains("已放至")
-                || all.contains("已存入") || all.contains("代收点")) {
+        if (statusAll.contains("已送达") || statusAll.contains("已签收") || statusAll.contains("已放至")
+                || statusAll.contains("已存入") || statusAll.contains("代收点")) {
             step = 3;
             percent = 100;
-            stageTag = isExpress ? "已送达" : "已送达";
-        } else if (all.contains("即将送达") || all.contains("距您") || all.contains("正在派送")
-                || all.contains("派送中") || all.contains("派件")) {
+            stageTag = "已送达";
+        } else if (statusAll.contains("即将送达") || statusAll.contains("距您") || statusAll.contains("正在派送")
+                || statusAll.contains("派送中") || statusAll.contains("派件")) {
             step = 3;
             percent = 85;
             stageTag = isExpress ? "派送中" : "即将送达";
-        } else if (all.contains("配送中") || all.contains("已取餐") || all.contains("已取货")
-                || all.contains("骑手已") || all.contains("运输中") || all.contains("已发出")
-                || all.contains("正在配送") || all.contains("赶往")) {
+        } else if (statusAll.contains("配送中") || statusAll.contains("已取餐") || statusAll.contains("已取货")
+                || statusAll.contains("正在配送") || statusAll.contains("运输中") || statusAll.contains("已发出")) {
             step = 2;
-            percent = 55;
+            percent = 65;
             stageTag = isExpress ? "运输中" : "配送中";
+        } else if (statusAll.contains("取货中") || statusAll.contains("取餐中") || statusAll.contains("骑手到店")
+                || statusAll.contains("已到店") || statusAll.contains("骑手已") || statusAll.contains("已接单")
+                || statusAll.contains("赶往")) {
+            step = 2;
+            percent = 45;
+            stageTag = isExpress ? "已发出" : (statusAll.contains("到店") ? "骑手到店" : "取货中");
         } else {
             step = 1;
             percent = 22;
@@ -581,10 +590,14 @@ final class FluidTemplateRouter {
         final FluidTemplateSpec spec = new FluidTemplateSpec(
                 isExpress ? "express-3step" : "delivery-3step", "center:common");
 
-        final String etaMin = extractFirstGroup(ETA_MIN_PATTERN, all, "");
+        final String etaMin = extractFirstGroup(ETA_MIN_PATTERN, statusAll, "");
         final String dist = distanceText(title, body);
-        final String mainText = title.isEmpty() ? stageTag : title;
-        final String subText = body.isEmpty() ? mainText : body;
+        // 优先跟随 miui.focus.param 的 title（如「骑手已到店」「取货中」「配送中」），实时反映外卖阶段变化
+        final String mainText = !focusTitle.isEmpty() ? focusTitle
+                : (title.isEmpty() ? stageTag : title);
+        final String focusContent = (focus != null && !focus.content.isEmpty()) ? focus.content.trim() : "";
+        final String subText = !focusContent.isEmpty() ? focusContent
+                : (body.isEmpty() ? mainText : body);
 
         // 进度条卡片 B1 保持干净标题（阶段由下方 3 段进度条与节点文案展示，避免胶囊挤占标题宽度）
         spec.addText("B1", mainText, 0xFFFFFFFF, 0);
@@ -604,13 +617,17 @@ final class FluidTemplateRouter {
         spec.process = new FluidTemplateSpec.ProcessSpec(
                 3, effStep, effPercent, 0x33FFFFFF, effColor, d12, nodes);
 
-        final String focusIsland = focus != null ? focus.islandText : "";
+        // 桌面指示窗左侧 B 跟随 miui.focus.param 的 title（不再写死「备餐中」），右侧 B0 放时间/距离/岛短文案（去重）
+        final String leftLabel = !focusTitle.isEmpty() ? shortSummary(focusTitle, 6)
+                : (!title.isEmpty() ? shortSummary(title, 6) : stageTag);
         final String rightMetric = !etaMin.isEmpty() ? (etaMin + "分")
                 : (!dist.isEmpty() ? dist : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 6) : ""));
-        spec.indicatorText = !rightMetric.isEmpty() ? rightMetric : stageTag;
-        spec.addText("B", stageTag, 0xFFFFFFFF, 0);
-        if (!rightMetric.isEmpty() && !rightMetric.equals(stageTag)) {
+        spec.indicatorText = leftLabel;
+        spec.addText("B", leftLabel, 0xFFFFFFFF, 0);
+        if (!rightMetric.isEmpty() && !rightMetric.equals(leftLabel) && !leftLabel.contains(rightMetric)) {
             spec.addText("B0", rightMetric, effColor, 0);
+            spec.indicatorRightText = rightMetric;
+            spec.indicatorRightColor = effColor;
         }
 
         final byte[] icon = (focus != null && focus.mainIconPng != null) ? focus.mainIconPng
@@ -622,7 +639,9 @@ final class FluidTemplateRouter {
         spec.legacyB1 = mainText;
         spec.legacyC1 = subText;
         spec.defaultC = mainText;
-        spec.stateFingerprint = 3000 + step;
+        // 外卖/快递每次状态（焦点标题/正文/进度阶段）更新都变化指纹，触发手表震动提醒
+        spec.stateFingerprint = (3000 + effStep) * 31
+                + (mainText + "|" + subText + "|" + rightMetric).hashCode();
         return spec;
     }
 

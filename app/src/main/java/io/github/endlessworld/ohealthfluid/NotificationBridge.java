@@ -286,23 +286,24 @@ final class NotificationBridge {
             return;
         }
 
-        // 百度地图非打车通知快速通道：先检查标准 extras，非打车直接跳过（不展开 RemoteViews）
+        // 严格门槛：只有带有 miui.focus.param（小米超级岛/焦点通知）的通知才上流体云；
+        // 其余普通通知一律不上流体云，遵循 OPPO 健康原本的「同步手机通知」白名单（NTF_Intercept -> lg0/k#d）。
+        if (!hasFocusParam(n.extras)) {
+            return;
+        }
+
+        // 百度地图非打车通知快速通道：非打车交由 BaiduTransitHook + BaiduTransitBridge 直接接管
         if (BaiduTransitHook.BAIDU_MAP_PKG.equals(pkg)) {
             final Bundle ex = n.extras;
             final String quickTitle = ex != null ? String.valueOf(ex.getCharSequence(Notification.EXTRA_TITLE, "")) : "";
             final String quickText = ex != null ? String.valueOf(ex.getCharSequence(Notification.EXTRA_TEXT, "")) : "";
             final String quickTicker = n.tickerText != null ? n.tickerText.toString() : "";
-            if (!FluidTemplateRouter.isBaiduTaxiNotification(quickTitle, quickText + " " + quickTicker)
-                    && !hasHyperOsFocusExtras(ex)) {
+            if (!FluidTemplateRouter.isBaiduTaxiNotification(quickTitle, quickText + " " + quickTicker)) {
                 return;
             }
         }
 
-        final boolean isFocusProxy = MIUI_FOCUS_PROXY_PKG.equals(pkg)
-                && hasHyperOsFocusExtras(n.extras);
-        if (MIUI_FOCUS_PROXY_PKG.equals(pkg) && !isFocusProxy) {
-            return;
-        }
+        final boolean isFocusProxy = MIUI_FOCUS_PROXY_PKG.equals(pkg);
         final boolean directlyWhitelisted = !isFocusProxy && FluidInjector.isWhitelisted(cl, pkg);
         if (!directlyWhitelisted && !isFocusProxy) {
             return;
@@ -432,21 +433,17 @@ final class NotificationBridge {
         }
     }
 
-    private static boolean hasHyperOsFocusExtras(Bundle extras) {
+    /** 严格判定是否为小米超级岛 / 焦点通知（必须携带非空 {@code miui.focus.param}）。 */
+    private static boolean hasFocusParam(Bundle extras) {
         if (extras == null) {
             return false;
         }
-        if (extras.containsKey("miui.focus.param")
-                || extras.containsKey("miui.focus.param.custom")
-                || extras.containsKey("miui.focus.ticker")) {
+        final String param = extras.getString("miui.focus.param");
+        if (param != null && !param.trim().isEmpty()) {
             return true;
         }
-        for (String rvKey : HyperOsFocusParser.FOCUS_RV_KEYS) {
-            if (extras.getParcelable(rvKey) != null) {
-                return true;
-            }
-        }
-        return false;
+        final String custom = extras.getString("miui.focus.param.custom");
+        return custom != null && !custom.trim().isEmpty();
     }
 
     /**
