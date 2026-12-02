@@ -243,6 +243,16 @@ final class DexKitResolver {
             putIfFound(result, "amap_tpl_send", findMethod(bridge,
                     MethodMatcher.create().paramCount(2)
                             .usingStrings("LiveCardOppoIntelligentTemplate", "IntelligentTemplateSendError")));
+            putIfFound(result, "amap_glass_connect", findMethod(bridge,
+                    MethodMatcher.create().paramCount(0)
+                            .usingStrings("amap_glass", "connect_success")));
+            putIfFound(result, "amap_glass_send", findMethod(bridge,
+                    MethodMatcher.create()
+                            .declaredClass("com.amap.bundle.wearable.connect.glass.AMapGlassIPCDevice")
+                            .paramCount(2)));
+            putIfFound(result, "amap_xiaomi_ua_send", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("XiaomiUAConnectedDevice", "miui.focus.pic_forward")));
 
             if (!result.isEmpty() && ver > 0) {
                 saveCachedMap(sp, pkg, ver, result);

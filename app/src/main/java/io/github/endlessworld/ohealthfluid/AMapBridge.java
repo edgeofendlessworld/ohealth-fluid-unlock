@@ -17,7 +17,10 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -57,6 +60,23 @@ final class AMapBridge {
     private static String sActiveScene = "";
     private static boolean sCardInjected = false;
     private static String sLastNonNavSig = "";
+    private static boolean sLoggedGlassSample = false;
+
+    private static final Pattern PAT_LINE = Pattern.compile(
+            "((?:地铁)?\\d{1,2}号线|S\\d+号线|[A-Za-z]?\\d{1,4}路|快线\\d+号?|BRT\\d*|机场[\\u4e00-\\u9fa5]{1,4}线)");
+    private static final Pattern PAT_REMAIN_STOPS = Pattern.compile(
+            "(?:还有|剩余|剩|还差|距离下车|距下车|再坐)\\s*(\\d{1,2}|两|一)\\s*站|(\\d{1,2}|两|一)\\s*站(?:后下车|后换乘|下车|换乘|到达)");
+    private static final Pattern PAT_ETA = Pattern.compile(
+            "(?:约|预计|剩余|剩)?\\s*(\\d{1,2}\\s*小时\\s*\\d{1,2}\\s*分(?:钟)?|\\d{1,3}\\s*分钟|\\d{1,3}\\s*分)");
+    private static final Pattern PAT_CUR_STATION = Pattern.compile(
+            "(?:当前站|当前|所在站|已到达|到达)[：:\\s]*([\\u4e00-\\u9fa5A-Za-z0-9()（）]{2,14}?)(?=[，,。\\s·|]|下一站|下车|换乘|$)");
+    private static final Pattern PAT_NEXT_STATION = Pattern.compile(
+            "(?:下一站|下站|即将到达)[：:\\s]*([\\u4e00-\\u9fa5A-Za-z0-9()（）]{2,14}?)(?=[，,。\\s·|]|下车|换乘|还有|剩|$)");
+    private static final Pattern PAT_BOARD_STATION = Pattern.compile(
+            "(?:上车站|从|在)[：:\\s]*([\\u4e00-\\u9fa5A-Za-z0-9()（）]{2,14}?)(?:站?上车)");
+    private static final Pattern PAT_ALIGHT_STATION = Pattern.compile(
+            "(?:下车站|换乘站)[：:\\s]*([\\u4e00-\\u9fa5A-Za-z0-9()（）]{2,14}?)(?=[，,。\\s·|]|$)"
+                    + "|(?:在|至|到)\\s*([\\u4e00-\\u9fa5A-Za-z0-9()（）]{2,14}?)(?:站?(?:下车|换乘))");
 
     private static final class NavSession {
         String mode = ""; // "car" / "walk" / "bike"
@@ -66,6 +86,11 @@ final class AMapBridge {
         int lastBucket = 0;
         boolean lastOffRoute = false;
         String lastRenderSig = "";
+
+        int initialRemainMeters = -1;
+        int lastRemainDistMeters = -1;
+        int lastRemainTimeSec = -1;
+        int lastProgress = 0;
 
         String lastIconBase64 = "";
         byte[] lastIconPng = null;
@@ -79,6 +104,10 @@ final class AMapBridge {
             lastBucket = 0;
             lastOffRoute = false;
             lastRenderSig = "";
+            initialRemainMeters = -1;
+            lastRemainDistMeters = -1;
+            lastRemainTimeSec = -1;
+            lastProgress = 0;
             lastIconBase64 = "";
             lastIconPng = null;
             lastCarRoot = null;
@@ -203,6 +232,8 @@ final class AMapBridge {
             }
             if (AMapHook.SCENE_CAR.equals(scene)) {
                 handleCarLocked(cl, json);
+            } else if (AMapHook.SCENE_GLASS.equals(scene)) {
+                handleGlassLocked(cl, json);
             } else if (AMapHook.SCENE_WALK_RIDE.equals(scene)) {
                 handleWalkRideLocked(cl, json);
             } else if (AMapHook.SCENE_CRUISE.equals(scene)) {
@@ -322,9 +353,7 @@ final class AMapBridge {
         final String actionText = !operation.isEmpty() ? operation : "前方行驶";
         final String roadText = !subTitle.isEmpty() ? subTitle : mainTitle;
 
-        final String headline = !roadText.isEmpty()
-                ? (actionText + "进入" + roadText)
-                : actionText;
+        final String headline = buildNavHeadline(actionText, roadText);
         final String trafficSummary = buildTrafficSummary(tlStatus, tlDir, tlRemain);
         final String detail = !trafficSummary.isEmpty()
                 ? trafficSummary
@@ -337,9 +366,15 @@ final class AMapBridge {
         final byte[] appIcon = FluidInjector.appIconPng(AMapHook.AMAP_PKG);
         final int meters = parseDistanceMeters(distance, unit, distText);
 
-        final String remainSummary = !trafficSummary.isEmpty()
-                ? trafficSummary
-                : (!roadText.isEmpty() ? shortStr(roadText, 12) : "高德驾车导航");
+        // 底部左下角优先显示全程剩余里程/时间（由 Glass 通道补充），避免与副标题重复显示红绿灯
+        final String totalRemainDis = sNavSession.lastRemainDistMeters >= 0
+                ? ("剩余" + formatMeters(sNavSession.lastRemainDistMeters)) : "";
+        final String totalRemainTime = sNavSession.lastRemainTimeSec > 0
+                ? formatRemainTime(sNavSession.lastRemainTimeSec) : "";
+        final String remainSummary = buildRemainSummary(
+                totalRemainDis,
+                totalRemainTime,
+                !distText.isEmpty() ? ("前方" + distText) : "驾车导航中");
 
         final FluidTemplateSpec spec = build2NodeNavSpec(
                 "amap-car",
@@ -351,12 +386,147 @@ final class AMapBridge {
                 actionHint,
                 arrowPng,
                 appIcon,
-                0,
+                sNavSession.lastProgress,
                 0xFF009DFF,
                 redSeconds
         );
         pushNavCardLocked(cl, AMapHook.SCENE_CAR, "car", headline, detail, spec,
-                actionHint, meters, 0);
+                actionHint, meters, sNavSession.lastProgress);
+    }
+
+    /**
+     * 处理 {@code AMapGlassIPCDevice}（{@code bizType=113}）通道数据：
+     * 驾车导航在前台和后台均会持续推送，弥补 {@code OppoDriveLiveViewDevice} 仅后台刷新的限制，
+     * 并提取全程剩余距离与剩余时间驱动真实进度条。
+     */
+    private static void handleGlassLocked(ClassLoader cl, String json) {
+        if (!sLoggedGlassSample) {
+            sLoggedGlassSample = true;
+            Log.i(TAG, "[AMAP_GUIDE_BRIDGE] glass sample: " + shortStr(json, 240));
+        }
+        final JSONObject root;
+        try {
+            root = new JSONObject(json);
+        } catch (Throwable t) {
+            return;
+        }
+        // 若步行/骑行通道已活跃且 glass 是步行/骑行包，让专用通道处理即可
+        final JSONObject msgObj = root.optJSONObject("message");
+        final JSONObject dataObj = root.optJSONObject("data");
+        final JSONObject src = msgObj != null ? msgObj : (dataObj != null ? dataObj : root);
+
+        final int eventType = root.optInt("eventType", src.optInt("eventType", -1));
+        if (eventType == 2) {
+            if (AMapHook.SCENE_CAR.equals(sActiveScene) || AMapHook.SCENE_GLASS.equals(sActiveScene)) {
+                removeGuideCardLocked(cl, "glass_end_event");
+            }
+            return;
+        }
+
+        // 提取全程剩余距离/时间（更新驾车进度条）
+        final int totalRemDist = firstPositiveInt(src,
+                "route_remain_dist", "routeRemainDist", "routeRemainDis", "totalRemainDist");
+        final int totalRemTime = firstPositiveInt(src,
+                "route_remain_time", "routeRemainTime", "totalRemainTime");
+        if (totalRemDist >= 0) {
+            sNavSession.lastRemainDistMeters = totalRemDist;
+            if (sNavSession.initialRemainMeters < 0 || totalRemDist > sNavSession.initialRemainMeters) {
+                sNavSession.initialRemainMeters = totalRemDist;
+            }
+            if (sNavSession.initialRemainMeters > 0) {
+                sNavSession.lastProgress = clampPercent((int) Math.round(
+                        (sNavSession.initialRemainMeters - totalRemDist) * 100.0
+                                / sNavSession.initialRemainMeters));
+            }
+        }
+        if (totalRemTime > 0) {
+            sNavSession.lastRemainTimeSec = totalRemTime;
+        }
+
+        // 若包含转向/距离文案，直接构造等价驾车载荷走同一条 900ms 节流渲染链路（前台也能实时刷新！）
+        final String segDist = firstNonEmpty(
+                src.optString("distance", ""),
+                src.optString("segRemainDis", ""),
+                src.optString("segmentRemainDist", ""),
+                src.optString("remain_length", ""));
+        final String unit = firstNonEmpty(src.optString("distanceUnit", ""), src.optString("unit", ""));
+        final String op = firstNonEmpty(
+                src.optString("operation", ""),
+                src.optString("nextAction", ""),
+                src.optString("first_desc", ""));
+        final String road = firstNonEmpty(
+                src.optString("nextRoadName", ""),
+                src.optString("nextTarget", ""),
+                src.optString("subTitle", ""),
+                src.optString("roadName", ""),
+                src.optString("second_desc", ""));
+        if (segDist.isEmpty() && op.isEmpty() && road.isEmpty()) {
+            return;
+        }
+
+        try {
+            final JSONObject synth = new JSONObject();
+            final JSONObject entity = new JSONObject();
+            // 若 segDist 是纯数字且没有 unit，按米格式化
+            if (!segDist.isEmpty() && unit.isEmpty() && segDist.matches("\\d+")) {
+                final int m = Integer.parseInt(segDist);
+                entity.put("distance", m >= 1000
+                        ? String.format(java.util.Locale.US, "%.1f", m / 1000.0) : String.valueOf(m));
+                entity.put("distanceUnit", m >= 1000 ? "公里" : "米");
+            } else {
+                entity.put("distance", segDist);
+                entity.put("distanceUnit", unit);
+            }
+            entity.put("operation", op);
+            entity.put("subTitle", road);
+            final String iconB64 = src.optString("navigationIcon", "");
+            if (!iconB64.isEmpty()) {
+                entity.put("navigationIcon", iconB64);
+            }
+            final int tlSt = src.optInt("trafficLightStatus", 0);
+            final int tlDir = src.optInt("trafficLightDirection", 0);
+            final int tlRem = src.optInt("trafficLightRemainSeconds", 0);
+            if (tlSt > 0 && tlRem > 0) {
+                entity.put("trafficLightStatus", tlSt);
+                entity.put("trafficLightDirection", tlDir);
+                entity.put("trafficLightRemainSeconds", tlRem);
+            }
+            synth.put("intentEntity", entity);
+            handleCarLocked(cl, synth.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static int firstPositiveInt(JSONObject obj, String... keys) {
+        for (String k : keys) {
+            if (obj.has(k)) {
+                final int v = obj.optInt(k, -1);
+                if (v >= 0) {
+                    return v;
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** 避免出现「进入进入七里山西路」之类的重复前缀拼接。 */
+    private static String buildNavHeadline(String actionText, String roadText) {
+        final String a = actionText == null ? "" : actionText.trim();
+        final String r = roadText == null ? "" : roadText.trim();
+        if (r.isEmpty()) {
+            return a;
+        }
+        if (a.isEmpty()) {
+            return r;
+        }
+        if (r.startsWith(a)) {
+            return r;
+        }
+        if (a.endsWith("进入") || a.endsWith("上") || a.endsWith("往") || a.endsWith("向")
+                || r.startsWith("进入") || r.startsWith("沿") || r.startsWith("向")) {
+            return a + r;
+        }
+        return a + "进入" + r;
     }
 
     // ==================================================================
@@ -530,7 +700,7 @@ final class AMapBridge {
     }
 
     // ==================================================================
-    // 4. 公交 / 地铁原生通道（OPPOAodConnectDevice）
+    // 4. 公交 / 地铁（OPPOAodConnectDevice / NotificationServiceAdapter / XiaomiUA）
     // ==================================================================
 
     private static void handleBusAodLocked(ClassLoader cl, String json) {
@@ -540,35 +710,149 @@ final class AMapBridge {
         } catch (Throwable t) {
             return;
         }
-        final String title = root.optString("title", "").trim();
-        final String msg = root.optString("msg", "").trim();
+        final String title = firstNonEmpty(root.optString("title", ""), root.optString("mainTitle", ""));
+        final String msg = firstNonEmpty(root.optString("msg", ""), root.optString("subTitle", ""));
         if (title.isEmpty() && msg.isEmpty()) {
             return;
         }
-        final String line1 = !title.isEmpty() ? title : msg;
-        final String line2 = !msg.isEmpty() && !msg.equals(line1) ? msg : "高德公交地铁引导";
-        final String all = line1 + " " + line2;
-        final boolean isSubway = all.contains("地铁") || all.contains("号线") || all.contains("轻轨");
-        final int accent = isSubway ? 0xFF18C964 : 0xFF009DFF;
+        final String rawAll = title + " " + msg;
+        final boolean isSubway = rawAll.contains("地铁") || rawAll.contains("号线") || rawAll.contains("轻轨");
+        final int lineColor = isSubway ? 0xFF18C964 : 0xFF009DFF;
 
-        final FluidTemplateSpec spec = new FluidTemplateSpec("amap-bus-aod", "center:common");
-        spec.addText("B1", line1, 0xFFFFFFFF, 0);
-        spec.addText("C1", line2, 0xB3FFFFFF, 0);
-        spec.addText("C2", line2, 0xB3FFFFFF, 0);
-        spec.indicatorText = shortStr(line1, 8);
+        // 1) 从结构化字段或文本中提取：线路名、当前站、下一站、上车站、下车站、剩余站数、剩余时间
+        String lineName = firstNonEmpty(root.optString("lineName", ""), root.optString("routeName", ""),
+                extractRegex(PAT_LINE, rawAll));
+        if (lineName.isEmpty()) {
+            lineName = isSubway ? "地铁" : "公交";
+        }
+        final String curStation = firstNonEmpty(
+                root.optString("curStation", ""), root.optString("currentStation", ""),
+                extractRegex(PAT_CUR_STATION, rawAll));
+        final String boardStation = firstNonEmpty(
+                root.optString("startStation", ""), root.optString("boardStation", ""),
+                root.optString("getOnStation", ""),
+                extractRegex(PAT_BOARD_STATION, rawAll));
+        final String nextStation = firstNonEmpty(
+                root.optString("nextStation", ""),
+                extractRegex(PAT_NEXT_STATION, rawAll));
+        final String alightStation = firstNonEmpty(
+                root.optString("endStation", ""), root.optString("alightStation", ""),
+                root.optString("getOffStation", ""), root.optString("destStation", ""),
+                extractRegex(PAT_ALIGHT_STATION, rawAll));
+        int remainStops = firstPositiveInt(root, "remainStations", "leftStationCount", "remainStop");
+        if (remainStops < 0) {
+            remainStops = parseRemainStopsFromText(rawAll);
+        }
+        String etaText = firstNonEmpty(root.optString("etaText", ""), root.optString("eta", ""),
+                extractRegex(PAT_ETA, rawAll));
+        if (etaText.isEmpty()) {
+            final int remSec = firstPositiveInt(root, "remainTime", "route_remain_time");
+            if (remSec > 0) {
+                etaText = formatRemainTime(remSec);
+            }
+        }
+        final String compactEta = compactEtaLabel(etaText);
+        final String remainLabel = remainStops == 0 ? "即将到站"
+                : (remainStops > 0 ? ("剩" + remainStops + "站") : "");
+        final boolean hasTransfer = rawAll.contains("换乘");
+
+        final String startNode = !curStation.isEmpty() ? curStation : boardStation;
+        final String endNode = !alightStation.isEmpty() ? alightStation : nextStation;
+        final boolean hasStationDetail = !startNode.isEmpty() || !nextStation.isEmpty() || !alightStation.isEmpty();
+
+        final FluidTemplateSpec spec;
+        final String cardTitle;
+        final String cardBody;
+        if (hasStationDetail) {
+            spec = new FluidTemplateSpec("amap-bus-transit", "center:public-transit1");
+            final String headerRight;
+            if (!remainLabel.isEmpty() && !nextStation.isEmpty()) {
+                headerRight = remainLabel + " · 下站" + shortStr(nextStation, 6);
+            } else if (!remainLabel.isEmpty()) {
+                headerRight = remainLabel + (!compactEta.isEmpty() ? (" · " + compactEta) : "");
+            } else if (!nextStation.isEmpty()) {
+                headerRight = "下一站 " + shortStr(nextStation, 8);
+            } else {
+                headerRight = shortStr(!title.isEmpty() ? title : msg, 12);
+            }
+            cardTitle = lineName + " " + headerRight;
+
+            final StringBuilder sub = new StringBuilder();
+            if (!curStation.isEmpty()) {
+                sub.append("当前 ").append(curStation);
+            } else if (!boardStation.isEmpty()) {
+                sub.append("上车 ").append(boardStation);
+            }
+            if (!alightStation.isEmpty()) {
+                if (sub.length() > 0) sub.append(" → ");
+                sub.append(hasTransfer ? "换乘 " : "下车 ").append(alightStation);
+            }
+            if (!compactEta.isEmpty()) {
+                if (sub.length() > 0) sub.append(" · ");
+                sub.append(compactEta);
+            }
+            cardBody = sub.length() > 0 ? sub.toString() : (!msg.isEmpty() ? msg : title);
+
+            spec.addSpanText("B1", cardTitle, Arrays.asList(
+                    new FluidTemplateSpec.SpanItem(" " + lineName + " ", 0xFFFFFFFF, lineColor),
+                    new FluidTemplateSpec.SpanItem(" " + headerRight, 0xFFFFFFFF, 0)
+            ));
+            spec.addText("C1", cardBody, 0xCCFFFFFF, 0);
+            spec.addText("C2", cardBody, 0xCCFFFFFF, 0);
+
+            // 真实站点进度条：当前站/上车站 → 下一站 → 下车站/换乘站
+            final String n0 = !startNode.isEmpty() ? startNode : lineName;
+            final String n1 = !nextStation.isEmpty() ? nextStation : endNode;
+            final String n2 = !endNode.isEmpty() ? endNode : "目的地";
+            final String[] nodes;
+            final int[] colors;
+            final boolean[] transfers;
+            final int[] types;
+            if (n1.isEmpty() || sameStationName(n1, n2) || sameStationName(n0, n1)) {
+                nodes = new String[]{shortStr(n0, 6), shortStr(n2, 6)};
+                colors = new int[]{lineColor, lineColor};
+                transfers = new boolean[]{false, hasTransfer};
+                types = new int[]{0, 2};
+            } else {
+                nodes = new String[]{shortStr(n0, 6), shortStr(n1, 6), shortStr(n2, 6)};
+                colors = new int[]{lineColor, lineColor, lineColor};
+                transfers = new boolean[]{false, false, hasTransfer};
+                types = new int[]{0, 1, 2};
+            }
+            final boolean isAtStation = rawAll.contains("到站") || rawAll.contains("已到达") || remainStops == 0;
+            spec.transitProcess = new FluidTemplateSpec.TransitProcessSpec(
+                    nodes, colors, transfers, types, 0, isAtStation, hasTransfer);
+        } else {
+            spec = new FluidTemplateSpec("amap-bus-aod", "center:common");
+            cardTitle = !title.isEmpty() ? title : msg;
+            cardBody = !msg.isEmpty() && !msg.equals(cardTitle) ? msg : "高德公交地铁引导";
+            spec.addText("B1", cardTitle, 0xFFFFFFFF, 0);
+            spec.addText("C1", cardBody, 0xB3FFFFFF, 0);
+            spec.addText("C2", cardBody, 0xB3FFFFFF, 0);
+        }
+
+        // 桌面指示窗：左侧线路名 + 右侧「剩余站数 + 剩余时间」
+        spec.indicatorText = shortStr(!lineName.isEmpty() ? lineName : cardTitle, 6);
         spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+        final String rightArc = buildTransitIndicatorRight(remainLabel, compactEta, nextStation);
+        if (!rightArc.isEmpty() && !rightArc.equals(spec.indicatorText)) {
+            spec.addText("B0", rightArc, 0xFF66E0A3, 0);
+            spec.indicatorRightText = rightArc;
+            spec.indicatorRightColor = 0xFF66E0A3;
+        }
+
         final byte[] appIcon = FluidInjector.appIconPng(AMapHook.AMAP_PKG);
         final byte[] badge = appIcon != null
-                ? appIcon : FluidTemplateRouter.drawBadgePng(isSubway ? "铁" : "公", accent, 120);
+                ? appIcon : FluidTemplateRouter.drawBadgePng(isSubway ? "铁" : "公", lineColor, 120);
         spec.addImage("D1", badge, false);
         spec.addImage("A", badge, false);
         spec.addImage("A1", badge, false);
-        spec.setGradient(isSubway ? 0xFF0A3822 : 0xFF072D4A, 0xFF05131E);
-        spec.legacyB1 = line1;
-        spec.legacyC1 = line2;
-        spec.defaultC = line1;
+        spec.setGradient(isSubway ? 0xFF083B22 : 0xFF072D4A, 0xFF05131E);
+        spec.legacyB1 = cardTitle;
+        spec.legacyC1 = cardBody;
+        spec.defaultC = cardTitle;
 
-        final String sig = "bus_aod|" + line1 + "|" + line2;
+        final String sig = "bus_aod|" + cardTitle + "|" + cardBody + "|" + rightArc;
         if (sig.equals(sLastNonNavSig) && sCardInjected && AMapHook.SCENE_BUS_AOD.equals(sActiveScene)) {
             return;
         }
@@ -576,13 +860,86 @@ final class AMapBridge {
         if (first) {
             NotificationBridge.clearPackage(cl, AMapHook.AMAP_PKG);
         }
-        if (FluidInjector.inject(cl, AMapHook.AMAP_PKG, line1, line2, spec,
+        if (FluidInjector.inject(cl, AMapHook.AMAP_PKG, cardTitle, cardBody, spec,
                 GUIDE_CARD_ID, 1)) {
             sCardInjected = true;
             sActiveScene = AMapHook.SCENE_BUS_AOD;
             sLastNonNavSig = sig;
-            Log.i(TAG, "[AMAP_GUIDE_BRIDGE] pushed scene=amap-bus-aod, title=" + line1);
+            Log.i(TAG, "[AMAP_GUIDE_BRIDGE] pushed scene=" + spec.sceneName
+                    + ", title=" + cardTitle + ", B=" + spec.indicatorText + ", B0=" + rightArc);
         }
+    }
+
+    private static String extractRegex(Pattern p, String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        final Matcher m = p.matcher(text);
+        if (m.find()) {
+            for (int g = 1; g <= m.groupCount(); g++) {
+                final String val = m.group(g);
+                if (val != null && !val.trim().isEmpty()) {
+                    return val.trim();
+                }
+            }
+        }
+        return "";
+    }
+
+    private static int parseRemainStopsFromText(String text) {
+        if (text == null || text.isEmpty()) {
+            return -1;
+        }
+        if (text.contains("即将到站") || text.contains("即将到达下车站")) {
+            return 0;
+        }
+        final String raw = extractRegex(PAT_REMAIN_STOPS, text);
+        if (raw.isEmpty()) {
+            return -1;
+        }
+        if ("一".equals(raw)) return 1;
+        if ("两".equals(raw)) return 2;
+        try {
+            return Integer.parseInt(raw);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private static String compactEtaLabel(String eta) {
+        if (eta == null || eta.isEmpty()) {
+            return "";
+        }
+        String t = eta.replace("预计", "").replace("大约", "").replace("约", "")
+                .replace("剩余", "").replace("剩", "").replace("分钟", "分")
+                .replace("小时", "时").replace(" ", "").trim();
+        return t;
+    }
+
+    private static String buildTransitIndicatorRight(String remainLabel, String compactEta, String fallbackStation) {
+        if (!remainLabel.isEmpty() && !compactEta.isEmpty()) {
+            final String full = remainLabel + " " + compactEta;
+            if (full.length() <= 9) {
+                return full;
+            }
+            return remainLabel.replace("剩", "") + " " + compactEta;
+        }
+        if (!remainLabel.isEmpty()) {
+            return remainLabel;
+        }
+        if (!compactEta.isEmpty()) {
+            return compactEta;
+        }
+        return shortStr(fallbackStation, 6);
+    }
+
+    private static boolean sameStationName(String a, String b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) {
+            return false;
+        }
+        final String na = a.endsWith("站") && a.length() > 2 ? a.substring(0, a.length() - 1) : a;
+        final String nb = b.endsWith("站") && b.length() > 2 ? b.substring(0, b.length() - 1) : b;
+        return na.equals(nb) || na.contains(nb) || nb.contains(na);
     }
 
     // ==================================================================

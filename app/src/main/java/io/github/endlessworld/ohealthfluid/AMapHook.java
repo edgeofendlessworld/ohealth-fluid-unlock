@@ -48,6 +48,7 @@ final class AMapHook {
     static final String EXTRA_TIMESTAMP = "timestamp";
 
     static final String SCENE_CAR = "car";
+    static final String SCENE_GLASS = "glass";
     static final String SCENE_CRUISE = "cruise";
     static final String SCENE_WALK_RIDE = "walk_ride";
     static final String SCENE_BUS_AOD = "bus_aod";
@@ -58,6 +59,14 @@ final class AMapHook {
             "com.amap.bundle.wearable.ajx.NativesModuleWearable";
     private static final String CLS_OPPO_DRIVE =
             "com.amap.bundle.wearable.connect.third.oppo.OppoDriveLiveViewDevice";
+    private static final String CLS_GLASS_DEVICE =
+            "com.amap.bundle.wearable.connect.glass.AMapGlassIPCDevice";
+    private static final String CLS_XIAOMI_UA_DEVICE =
+            "com.amap.bundle.wearable.connect.third.xiaomi.XiaomiUAConnectedDevice";
+    private static final String CLS_NOTIF_ADAPTER =
+            "com.autonavi.minimap.route.common.notification.NotificationServiceAdapter";
+    private static final String CLS_IROUTE_NOTIF =
+            "com.autonavi.bundle.routecommon.api.IRouteNotification";
     private static final String CLS_OPPO_TRAFFIC =
             "com.amap.bundle.wearable.connect.third.oppo.TrafficLightConnectDevice";
     private static final String CLS_OPPO_FOOT_RIDE =
@@ -162,6 +171,12 @@ final class AMapHook {
 
         // 6. 通用动态流体云模板（bizType = 10200，排除打车）
         hookLiveTemplateDevice(cl, cfgCls, devCbCls, sendCbCls, proc, xp, failedHooks);
+
+        // 7. 智能眼镜/外屏通道（bizType = 113，驾车前台+后台持续刷新，补充总剩余距离与时间）
+        hookGlassDevice(cl, sendCbCls, proc, xp);
+
+        // 8. 旁路监听公交/地铁通知与小米 UA 卡片（补充所在站、上下车站、剩余站数与剩余时间）
+        hookBusNotificationSources(cl, sendCbCls, proc, xp);
 
         xp.log(Log.INFO, TAG, "[AMAP_GUIDE] Hooks installed in process=" + proc
                 + ", failed=" + failedHooks.size());
@@ -435,6 +450,210 @@ final class AMapHook {
 
         final Class<?> tplCls = send != null ? send.getDeclaringClass() : findClassOrNull(CLS_OPPO_TEMPLATE, cl);
         hookDisconnect(tplCls, SCENE_LIVE_TEMPLATE, proc, xp);
+    }
+
+    /**
+     * 智能眼镜/HUD 通道（{@code AMapGlassIPCDevice}，{@code bizType=113}）：
+     * 与仅在后台触发的 {@code OppoDriveLiveViewDevice} 不同，该通道在驾车前台与后台都会持续推送。
+     */
+    private static void hookGlassDevice(ClassLoader cl, Class<?> sendCbCls,
+                                        String proc, XposedModule xp) {
+        final Method connect = resolveMethod(cl, CLS_GLASS_DEVICE, "connect", "amap_glass_connect");
+        if (connect != null) {
+            try {
+                xp.hook(connect).intercept(chain -> {
+                    final Object self = chain.getThisObject();
+                    if (self != null) {
+                        setAtomicBoolField(self, "c", true);
+                        notifyBaseDeviceConnected(self, "amap_glass", xp);
+                    }
+                    return null;
+                });
+                xp.log(Log.INFO, TAG, "[AMAP_GUIDE] [" + proc + "] hooked AMapGlassIPCDevice#connect");
+            } catch (Throwable t) {
+                xp.log(Log.WARN, TAG, "[AMAP_GUIDE] hook AMapGlassIPCDevice#connect failed: " + t);
+            }
+        }
+
+        final Method send = resolveDeviceMethod(cl, CLS_GLASS_DEVICE, "send",
+                "amap_glass_send", String.class, sendCbCls);
+        if (send != null) {
+            try {
+                xp.hook(send).intercept(chain -> {
+                    final Object arg0 = chain.getArg(0);
+                    final Object cb = chain.getArg(1);
+                    if (arg0 instanceof String && !((String) arg0).isEmpty()) {
+                        final String msg = (String) arg0;
+                        if (!isTaxiText(msg)) {
+                            broadcastGuide(SCENE_GLASS, msg, xp);
+                        }
+                    }
+                    invokeSendCallback(cb);
+                    return null;
+                });
+                xp.log(Log.INFO, TAG, "[AMAP_GUIDE] [" + proc + "] hooked AMapGlassIPCDevice#send");
+            } catch (Throwable t) {
+                xp.log(Log.WARN, TAG, "[AMAP_GUIDE] hook AMapGlassIPCDevice#send failed: " + t);
+            }
+        }
+
+        final Class<?> glassCls = send != null ? send.getDeclaringClass() : findClassOrNull(CLS_GLASS_DEVICE, cl);
+        if (glassCls != null) {
+            try {
+                final Method isConn = glassCls.getDeclaredMethod("isConnected");
+                isConn.setAccessible(true);
+                xp.hook(isConn).intercept(chain -> {
+                    final Object self = chain.getThisObject();
+                    return self != null && getAtomicBoolField(self, "c");
+                });
+            } catch (Throwable ignored) {
+            }
+            try {
+                final Method disc = glassCls.getDeclaredMethod("disconnect");
+                disc.setAccessible(true);
+                xp.hook(disc).intercept(chain -> {
+                    final Object self = chain.getThisObject();
+                    if (self != null) {
+                        setAtomicBoolField(self, "c", false);
+                    }
+                    broadcastGuide(SCENE_END, SCENE_GLASS, xp);
+                    return chain.proceed();
+                });
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * 旁路监听高德公交/地铁通知适配器与小米 UA 焦点卡片（不阻断原逻辑），
+     * 补齐 {@code OPPOAodConnectDevice} 缺失的所在站、上下车站与剩余时间信息。
+     */
+    private static void hookBusNotificationSources(ClassLoader cl, Class<?> sendCbCls,
+                                                   String proc, XposedModule xp) {
+        // 1) NotificationServiceAdapter#notify(IRouteNotification)
+        final Class<?> notifCls = findClassOrNull(CLS_NOTIF_ADAPTER, cl);
+        final Class<?> iRouteNotif = findClassOrNull(CLS_IROUTE_NOTIF, cl);
+        if (notifCls != null && iRouteNotif != null) {
+            try {
+                final Method notifyM = notifCls.getDeclaredMethod("notify", iRouteNotif);
+                notifyM.setAccessible(true);
+                xp.hook(notifyM).intercept(chain -> {
+                    final Object ret = chain.proceed();
+                    try {
+                        final Object rn = chain.getArg(0);
+                        if (rn != null) {
+                            final String title = invokeStringMethod(rn, "getTitle");
+                            final String content = invokeStringMethod(rn, "getContent");
+                            final String all = title + " " + content;
+                            if (!all.trim().isEmpty() && !isTaxiText(all) && isTransitHint(all)) {
+                                final JSONObject jo = new JSONObject();
+                                jo.put("title", title);
+                                jo.put("msg", content);
+                                jo.put("source", "route_notif");
+                                broadcastGuide(SCENE_BUS_AOD, jo.toString(), xp);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return ret;
+                });
+                xp.log(Log.INFO, TAG, "[AMAP_GUIDE] [" + proc + "] hooked NotificationServiceAdapter#notify");
+            } catch (Throwable t) {
+                xp.log(Log.WARN, TAG, "[AMAP_GUIDE] hook NotificationServiceAdapter#notify failed: " + t);
+            }
+        }
+
+        // 2) XiaomiUAConnectedDevice#send(String, IDeviceSendCallback)（旁路读取，不拦截原流程）
+        final Method uaSend = resolveDeviceMethod(cl, CLS_XIAOMI_UA_DEVICE, "send",
+                "amap_xiaomi_ua_send", String.class, sendCbCls);
+        if (uaSend != null) {
+            try {
+                xp.hook(uaSend).intercept(chain -> {
+                    final Object ret = chain.proceed();
+                    try {
+                        final Object arg0 = chain.getArg(0);
+                        if (arg0 instanceof String && !((String) arg0).isEmpty()) {
+                            final String msg = (String) arg0;
+                            if (!isTaxiText(msg)) {
+                                final JSONObject jo = new JSONObject(msg);
+                                final String mainTitle = jo.optString("mainTitle", "").trim();
+                                final String subTitle = jo.optString("subTitle", "").trim();
+                                if ((!mainTitle.isEmpty() || !subTitle.isEmpty())
+                                        && isTransitHint(mainTitle + " " + subTitle + " " + msg)) {
+                                    jo.put("title", mainTitle);
+                                    jo.put("msg", subTitle);
+                                    jo.put("source", "xiaomi_ua");
+                                    broadcastGuide(SCENE_BUS_AOD, jo.toString(), xp);
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return ret;
+                });
+                xp.log(Log.INFO, TAG, "[AMAP_GUIDE] [" + proc + "] hooked XiaomiUAConnectedDevice#send (tap)");
+            } catch (Throwable t) {
+                xp.log(Log.WARN, TAG, "[AMAP_GUIDE] hook XiaomiUAConnectedDevice#send failed: " + t);
+            }
+        }
+    }
+
+    private static boolean isTransitHint(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        return text.contains("站") || text.contains("号线") || text.contains("地铁")
+                || text.contains("公交") || text.contains("路") || text.contains("换乘")
+                || text.contains("下车") || text.contains("上车") || text.contains("候车")
+                || text.contains("轻轨") || text.contains("BRT");
+    }
+
+    private static void invokeSendCallback(Object cb) {
+        if (cb == null) {
+            return;
+        }
+        try {
+            final Method m = cb.getClass().getMethod("onSendCallback", int.class, String.class);
+            m.setAccessible(true);
+            m.invoke(cb, 0, "");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String invokeStringMethod(Object obj, String methodName) {
+        try {
+            final Method m = obj.getClass().getMethod(methodName);
+            m.setAccessible(true);
+            final Object r = m.invoke(obj);
+            return r instanceof String ? ((String) r).trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void setAtomicBoolField(Object self, String fieldName, boolean val) {
+        try {
+            final Field f = self.getClass().getDeclaredField(fieldName);
+            f.setAccessible(true);
+            final Object o = f.get(self);
+            if (o instanceof AtomicBoolean) {
+                ((AtomicBoolean) o).set(val);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean getAtomicBoolField(Object self, String fieldName) {
+        try {
+            final Field f = self.getClass().getDeclaredField(fieldName);
+            f.setAccessible(true);
+            final Object o = f.get(self);
+            if (o instanceof AtomicBoolean) {
+                return ((AtomicBoolean) o).get();
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private static void handleFormattedDeviceSend(ClassLoader cl, Object device, String rawMsg,

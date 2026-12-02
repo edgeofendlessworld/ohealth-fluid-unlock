@@ -1348,9 +1348,12 @@ final class BaiduTransitBridge {
 
             spec.indicatorText = shortStr(lineName, 6);
             spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
-            final String rightArc = !remainLabel.isEmpty() ? remainLabel : shortStr(midNode, 6);
+            final String compactEta = compactEtaLabel(!s.etaText.isEmpty() ? s.etaText : s.totalDur);
+            final String rightArc = buildTransitIndicatorRight(remainLabel, compactEta, midNode);
             if (!rightArc.isEmpty() && !rightArc.equals(spec.indicatorText)) {
                 spec.addText("B0", rightArc, 0xFF66E0A3, 0);
+                spec.indicatorRightText = rightArc;
+                spec.indicatorRightColor = 0xFF66E0A3;
             }
 
             spec.addImage("D1", icon, false);
@@ -1434,12 +1437,18 @@ final class BaiduTransitBridge {
         spec.addText("G5", "实时", 0xFFFFFFFF, lineColor);
         spec.addText("C1", etaLabel + " " + dirText, 0xCCFFFFFF, 0);
 
-        final String rightArc = s.rtRemainStations == 0 ? "进站"
-                : (s.rtRemainStations > 0 ? (s.rtRemainStations + "站") : shortStr(etaLabel, 6));
+        final String rtCompactEta = s.rtRemainSec > 0
+                ? (Math.max(1, (s.rtRemainSec + 30) / 60) + "分")
+                : compactEtaLabel(s.rtEtwText);
+        final String rtStopsLabel = s.rtRemainStations == 0 ? "进站"
+                : (s.rtRemainStations > 0 ? (s.rtRemainStations + "站") : "");
+        final String rightArc = buildTransitIndicatorRight(rtStopsLabel, rtCompactEta, shortStr(etaLabel, 6));
         spec.indicatorText = shortStr(routeLabel, 6);
         spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         if (!rightArc.isEmpty() && !rightArc.equals(spec.indicatorText)) {
             spec.addText("B0", rightArc, 0xFF66E0A3, 0);
+            spec.indicatorRightText = rightArc;
+            spec.indicatorRightColor = 0xFF66E0A3;
         }
 
         final byte[] appIcon = FluidInjector.appIconPng(BaiduTransitHook.BAIDU_MAP_PKG);
@@ -1459,7 +1468,8 @@ final class BaiduTransitBridge {
                                            String title, String body,
                                            FluidTemplateSpec spec, int vibFp) {
         final String renderSig = spec.keyTypes + "|" + title + "|" + body + "|" + spec.indicatorText
-                + "|" + s.remainStations + "|" + s.rtRemainStations + "|" + s.stepIndex;
+                + "|" + spec.indicatorRightText + "|" + s.remainStations + "|" + s.rtRemainStations
+                + "|" + s.stepIndex;
         if (renderSig.equals(s.lastRenderSig)
                 && sCardInjected && BaiduTransitHook.SCENE_BUS.equals(sActiveScene)) {
             return;
@@ -1752,6 +1762,32 @@ final class BaiduTransitBridge {
             return 8102;
         }
         return 8100;
+    }
+
+    private static String compactEtaLabel(String eta) {
+        if (eta == null || eta.isEmpty()) {
+            return "";
+        }
+        return eta.replace("预计", "").replace("大约", "").replace("约", "")
+                .replace("剩余", "").replace("剩", "").replace("分钟", "分")
+                .replace("小时", "时").replace(" ", "").trim();
+    }
+
+    private static String buildTransitIndicatorRight(String remainLabel, String compactEta, String fallback) {
+        if (!remainLabel.isEmpty() && !compactEta.isEmpty()) {
+            final String full = remainLabel + " " + compactEta;
+            if (full.length() <= 9) {
+                return full;
+            }
+            return remainLabel.replace("剩", "") + " " + compactEta;
+        }
+        if (!remainLabel.isEmpty()) {
+            return remainLabel;
+        }
+        if (!compactEta.isEmpty()) {
+            return compactEta;
+        }
+        return shortStr(fallback, 6);
     }
 
     private static String shortStr(String s, int maxChars) {
