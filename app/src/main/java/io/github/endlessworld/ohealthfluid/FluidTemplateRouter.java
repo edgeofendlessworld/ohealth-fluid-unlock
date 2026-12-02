@@ -339,10 +339,14 @@ final class FluidTemplateRouter {
             }
             spec.addText("C2", statusText, 0xFF66E0A3, 0);
             spec.addText("C1", body.isEmpty() ? statusText : body, 0xCCFFFFFF, 0);
-            spec.indicatorText = !line.isEmpty() ? line : statusText;
-            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
-            if (!spec.indicatorText.equals(statusText)) {
-                spec.addText("B0", statusText, 0xFF66E0A3, 0);
+            // 桌面指示窗不显示车次/地铁线路名
+            spec.indicatorText = statusText;
+            spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
+            if (!nextStation.isEmpty()) {
+                final String rightSt = shortSummary(nextStation, 6);
+                spec.addText("B0", rightSt, 0xFFFFFFFF, 0);
+                spec.indicatorRightText = rightSt;
+                spec.indicatorRightColor = 0xFFFFFFFF;
             }
 
             spec.addImage("D1", transitIcon, false);
@@ -376,11 +380,19 @@ final class FluidTemplateRouter {
             spec.addText("G5", "实时", 0xFFFFFFFF, lineColor);
             spec.addText("C1", etaLabel + " " + dirText, 0xCCFFFFFF, 0);
 
-            final String etaShort = !stopsStr.isEmpty() ? (stopsStr + "站") : (etaMin + "分");
-            spec.indicatorText = !line.isEmpty() ? line : etaShort;
-            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
-            if (!spec.indicatorText.equals(etaShort)) {
-                spec.addText("B0", etaShort, 0xFF66E0A3, 0);
+            // 桌面指示窗不显示车次/地铁线路名，只保留「剩余几站 + 剩余时间」
+            if (!stopsStr.isEmpty()) {
+                spec.indicatorText = "剩" + stopsStr + "站";
+                spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+                if (!etaMin.isEmpty()) {
+                    final String etaShort = etaMin + "分";
+                    spec.addText("B0", etaShort, 0xFF66E0A3, 0);
+                    spec.indicatorRightText = etaShort;
+                    spec.indicatorRightColor = 0xFF66E0A3;
+                }
+            } else if (!etaMin.isEmpty()) {
+                spec.indicatorText = etaMin + "分";
+                spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
             }
 
             spec.addImage("D1", transitIcon, false);
@@ -423,8 +435,23 @@ final class FluidTemplateRouter {
                 transfer
         );
 
-        spec.indicatorText = shortSummary(midNode, 6);
-        spec.addText("B", spec.indicatorText, 0xFF66C7FF, 0);
+        // 桌面指示窗不显示车次/地铁线路名，只保留「剩余几站 + 剩余时间」
+        if (!stopsStr.isEmpty()) {
+            spec.indicatorText = "剩" + stopsStr + "站";
+            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+            if (!etaMin.isEmpty()) {
+                final String etaShort = etaMin + "分";
+                spec.addText("B0", etaShort, 0xFF66E0A3, 0);
+                spec.indicatorRightText = etaShort;
+                spec.indicatorRightColor = 0xFF66E0A3;
+            }
+        } else if (!etaMin.isEmpty()) {
+            spec.indicatorText = etaMin + "分";
+            spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
+        } else {
+            spec.indicatorText = shortSummary(midNode, 6);
+            spec.addText("B", spec.indicatorText, 0xFF66C7FF, 0);
+        }
         spec.addImage("D1", transitIcon, false);
         spec.addImage("A1", transitIcon, false);
         spec.setGradient(isSubway ? 0xFF083B22 : 0xFF072D4A, 0xFF05131E);
