@@ -286,13 +286,14 @@ final class NotificationBridge {
             return;
         }
 
-        // 百度地图非打车通知快速通道：先检查标准 extras，非打车直接跳过（不展开 RemoteViews）
-        if (BaiduTransitHook.BAIDU_MAP_PKG.equals(pkg)) {
+        // 百度/高德地图非打车通知快速通道：先检查标准 extras，非打车直接跳过（不展开 RemoteViews）
+        if (BaiduTransitHook.BAIDU_MAP_PKG.equals(pkg) || AMapHook.AMAP_PKG.equals(pkg)) {
             final Bundle ex = n.extras;
             final String quickTitle = ex != null ? String.valueOf(ex.getCharSequence(Notification.EXTRA_TITLE, "")) : "";
             final String quickText = ex != null ? String.valueOf(ex.getCharSequence(Notification.EXTRA_TEXT, "")) : "";
             final String quickTicker = n.tickerText != null ? n.tickerText.toString() : "";
             if (!FluidTemplateRouter.isBaiduTaxiNotification(quickTitle, quickText + " " + quickTicker)
+                    && !AMapHook.isTaxiText(quickTitle + " " + quickText + " " + quickTicker)
                     && !hasHyperOsFocusExtras(ex)) {
                 return;
             }
@@ -325,6 +326,13 @@ final class NotificationBridge {
         if (BaiduTransitHook.BAIDU_MAP_PKG.equals(targetPkg)
                 && !FluidTemplateRouter.isBaiduTaxiNotification(title, body)) {
             Log.d(TAG, "[BRIDGE] ignored non-taxi BaiduMap notification (handled by BaiduTransitHook): "
+                    + title);
+            return;
+        }
+        if (AMapHook.AMAP_PKG.equals(targetPkg)
+                && !FluidTemplateRouter.isBaiduTaxiNotification(title, body)
+                && !AMapHook.isTaxiText(title + " " + body)) {
+            Log.d(TAG, "[BRIDGE] ignored non-taxi AMap notification (handled by AMapHook): "
                     + title);
             return;
         }
@@ -554,6 +562,14 @@ final class NotificationBridge {
                     || (n.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0);
             if (ongoing) {
                 BaiduTransitBridge.onBaiduOngoingNotificationRemoved(cl);
+            }
+        }
+        if (AMapHook.AMAP_PKG.equals(pkg)) {
+            final Notification n = sbn.getNotification();
+            final boolean ongoing = n != null && ((n.flags & Notification.FLAG_ONGOING_EVENT) != 0
+                    || (n.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0);
+            if (ongoing) {
+                AMapBridge.onAMapOngoingNotificationRemoved(cl);
             }
         }
         final String key = keyOf(sbn);

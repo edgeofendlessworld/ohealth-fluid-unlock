@@ -73,6 +73,10 @@ public final class FluidUnlockModule extends XposedModule {
             BaiduTransitHook.install(param, this);
             return;
         }
+        if (AMapHook.AMAP_PKG.equals(pkg)) {
+            AMapHook.install(param, this);
+            return;
+        }
         if (!TARGET_PKG.equals(pkg)) {
             return;
         }
@@ -107,6 +111,9 @@ public final class FluidUnlockModule extends XposedModule {
 
         // 百度地图全场景结构化实时引导桥接（接收 BaiduTransitHook 定向广播）
         BaiduTransitBridge.install(cl, this);
+
+        // 高德地图全场景（除打车外）结构化实时引导桥接（接收 AMapHook 定向广播）
+        AMapBridge.install(cl, this);
 
         // 仅在关键 Hook 失效（应用更新导致混淆名变化且 DexKit 兜底也未命中）时发一次系统通知
         scheduleOHealthHealthCheck(cl);

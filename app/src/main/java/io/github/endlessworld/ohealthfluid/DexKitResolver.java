@@ -178,6 +178,83 @@ final class DexKitResolver {
     }
 
     // ------------------------------------------------------------------
+    // 高德地图动态解析（com.autonavi.minimap）
+    // ------------------------------------------------------------------
+
+    static Map<String, TargetMethod> resolveAMapTargets(Context ctx) {
+        final Map<String, TargetMethod> result = new HashMap<>();
+        if (ctx == null) {
+            return result;
+        }
+        final String pkg = AMapHook.AMAP_PKG;
+        final long ver = getVersionCode(ctx, pkg);
+        final SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        final String verKey = "ver_" + pkg;
+        if (ver > 0 && sp.getLong(verKey, -1L) == ver) {
+            loadCachedMap(sp, pkg, result);
+            if (!result.isEmpty()) {
+                Log.i(TAG, "[DEXKIT] AMap cache hit (ver=" + ver + ", entries=" + result.size() + ")");
+                return result;
+            }
+        }
+        final String apkPath = getApkPath(ctx, pkg);
+        if (apkPath == null || !ensureLibLoaded()) {
+            return result;
+        }
+
+        Log.i(TAG, "[DEXKIT] Scanning AMap APK (ver=" + ver + ") ...");
+        try (DexKitBridge bridge = DexKitBridge.create(apkPath)) {
+            if (bridge == null) {
+                return result;
+            }
+            putIfFound(result, "amap_are_activities_enabled", findMethod(bridge,
+                    MethodMatcher.create().paramCount(0).returnType("boolean")
+                            .usingStrings("oppo", "oneplus", "realme")));
+            putIfFound(result, "amap_drive_is_support", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("Navigation.NotifyDrivingNavigationStatus", "queryFeature")));
+            putIfFound(result, "amap_drive_send", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("OppoDriveLiveViewDevice", "shareIntent", "isLaneInfo")));
+            putIfFound(result, "amap_traffic_is_support", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("TrafficLight client is null", "bg_traffic")));
+            putIfFound(result, "amap_traffic_send", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("Navigation.NotifyCruiseTrafficLightStatus", "send data show card:")));
+            putIfFound(result, "amap_foot_is_support", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("foot_ride_config", "oppo_foot_ride")));
+            putIfFound(result, "amap_foot_send", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("OPPOFootRideSharedStorageDevice", "send() finalData is empty")));
+            putIfFound(result, "amap_foot_format", findMethod(bridge,
+                    MethodMatcher.create().paramCount(1).returnType("java.lang.String")
+                            .usingStrings("fnt_action1.png", "first_desc", "route_remain_dist")));
+            putIfFound(result, "amap_aod_is_support", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("OPPOAodConnectManager", "key_scene_continuation")));
+            putIfFound(result, "amap_aod_send_notify", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("OPPOAodConnectManager", "sendNotify() title:")));
+            putIfFound(result, "amap_tpl_is_support", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("LiveCardOppoIntelligentTemplate", "queryFeature")));
+            putIfFound(result, "amap_tpl_send", findMethod(bridge,
+                    MethodMatcher.create().paramCount(2)
+                            .usingStrings("LiveCardOppoIntelligentTemplate", "IntelligentTemplateSendError")));
+
+            if (!result.isEmpty() && ver > 0) {
+                saveCachedMap(sp, pkg, ver, result);
+            }
+            Log.i(TAG, "[DEXKIT] AMap scan done: resolved " + result.size() + " targets");
+        } catch (Throwable t) {
+            Log.w(TAG, "[DEXKIT] AMap scan failed: " + t);
+        }
+        return result;
+    }
+
+    // ------------------------------------------------------------------
     // OPPO 健康动态解析（com.heytap.health）
     // ------------------------------------------------------------------
 
