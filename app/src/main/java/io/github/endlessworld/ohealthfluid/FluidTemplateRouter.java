@@ -323,8 +323,8 @@ final class FluidTemplateRouter {
         final byte[] transitIcon = appIcon != null ? appIcon
                 : drawBadgePng(isSubway ? "铁" : "公", lineColor, 120);
 
-        final String transferLine = firstGroup(TRANSFER_LINE_PATTERN, all);
-        final String transferStation = firstGroup(TRANSFER_STATION_PATTERN, all);
+        final String transferLine = extractFirstGroup(TRANSFER_LINE_PATTERN, all, "");
+        final String transferStation = extractFirstGroup(TRANSFER_STATION_PATTERN, all, "");
         final boolean hasTransfer = all.contains("换乘") || all.contains("转乘") || !transferLine.isEmpty();
         final boolean transferIsSubway = transferLine.contains("地铁") || transferLine.contains("号线")
                 || transferLine.contains("轻轨");
