@@ -212,6 +212,24 @@ public final class FluidUnlockModule extends XposedModule {
         if (FORCE_INDICATOR_REFRESH) {
             hookForceIndicator(cl);
         }
+
+        // 10) 解除 forceAbandon 强制屏蔽：OPPO 健康在 isSupportFluid()==true 时会通过
+        //     lg0/k#d -> NotificationConfigBean#getForceAbandon() 强行丢弃流体云白名单应用
+        //     的全部普通通知。清空 forceAbandon 后，非焦点普通通知将正常遵循用户的「同步手机通知」白名单。
+        hookUnblockForceAbandon(cl);
+    }
+
+    private void hookUnblockForceAbandon(ClassLoader cl) {
+        final String clsName = "com.heytap.health.watch.notification.impl.module.NotificationConfigBean";
+        try {
+            final Class<?> cls = Class.forName(clsName, false, cl);
+            final Method m = cls.getDeclaredMethod("getForceAbandon");
+            m.setAccessible(true);
+            hook(m).intercept(chain -> java.util.Collections.emptyList());
+            log(Log.INFO, TAG, "hooked forceAbandon: " + clsName + "#getForceAbandon() -> emptyList()");
+        } catch (Throwable t) {
+            logSoft("hookUnblockForceAbandon", clsName + "#getForceAbandon", t);
+        }
     }
 
     /**

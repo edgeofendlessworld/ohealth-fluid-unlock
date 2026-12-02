@@ -123,16 +123,15 @@ final class NotificationBridge {
             onPosted.setAccessible(true);
 
             xp.hook(onPosted).intercept(chain -> {
-                final Object result;
-                try {
-                    result = chain.proceed();
-                } catch (Throwable t) {
-                    // 原实现抛错也不能影响我们处理
-                    handleQuietly(cl, chain, restricted);
-                    throw t;
+                // 信息分拣：
+                // - 带有 miui.focus.param 的超级岛/焦点通知且被流体云通道接管时，只走流体云通道
+                //   （不调用原实现，避免与普通通知重复推送）；
+                // - 其余普通通知（或未被流体云接管的通知）直接放行给 OPPO 健康原实现，
+                //   遵循正常的「同步手机通知」白名单。
+                if (handleQuietly(cl, chain, restricted)) {
+                    return null;
                 }
-                handleQuietly(cl, chain, restricted);
-                return result;
+                return chain.proceed();
             });
             Log.i(TAG, "hooked bridge   : " + className
                     + "#onNotificationPosted(StatusBarNotification, RankingMap)");
@@ -204,23 +203,28 @@ final class NotificationBridge {
         }
     }
 
-    private static void handleQuietly(ClassLoader cl, io.github.libxposed.api.XposedInterface.Chain chain,
-                                      boolean restricted) {
+    /**
+     * @return {@code true} 表示该条通知已被流体云通道接管（调用方应跳过原普通通知通道，避免重复）；
+     *         {@code false} 表示该条通知应交回 OPPO 健康原普通通知通道处理。
+     */
+    private static boolean handleQuietly(ClassLoader cl, io.github.libxposed.api.XposedInterface.Chain chain,
+                                         boolean restricted) {
         try {
             if (restricted) {
                 final Object self = chain.getThisObject();
                 if (self == null
                         || !self.getClass().getName().startsWith("com.heytap.health")) {
-                    return;
+                    return false;
                 }
             }
             final Object sbnArg = chain.getArg(0);
             if (sbnArg instanceof StatusBarNotification) {
-                handle(cl, (StatusBarNotification) sbnArg);
+                return handle(cl, (StatusBarNotification) sbnArg);
             }
         } catch (Throwable t) {
             Log.e(TAG, "[BRIDGE] handle failed: " + t, t);
         }
+        return false;
     }
 
     private static boolean isTrackedPackage(ClassLoader cl, String pkg) {
@@ -274,39 +278,44 @@ final class NotificationBridge {
         return set;
     }
 
-    private static void handle(ClassLoader cl, StatusBarNotification sbn) {
+    /**
+     * 分拣单条通知：返回 {@code true} 表示该条带有 {@code miui.focus.param} 的焦点通知已由流体云接管；
+     * 返回 {@code false} 表示放行给 OPPO 健康原生普通通知通道。
+     */
+    private static boolean handle(ClassLoader cl, StatusBarNotification sbn) {
         final String pkg = sbn.getPackageName();
-        // 第一道 O(1) 闸门：只处理白名单目标应用与智能助理，其余应用一律直接跳过
+        // 第一道 O(1) 闸门：只处理白名单目标应用与智能助理，其余应用一律放行给普通通知通道
         if (!isTrackedPackage(cl, pkg)) {
-            return;
+            return false;
         }
         // 只处理带内容的通知
         final Notification n = sbn.getNotification();
         if (n == null) {
-            return;
+            return false;
         }
 
-        // 严格门槛：只有带有 miui.focus.param（小米超级岛/焦点通知）的通知才上流体云；
-        // 其余普通通知一律不上流体云，遵循 OPPO 健康原本的「同步手机通知」白名单（NTF_Intercept -> lg0/k#d）。
+        // 严格门槛：只有带有 miui.focus.param（小米超级岛/焦点通知）的通知才分拣到流体云；
+        // 其余普通通知一律返回 false，直接走 OPPO 健康原生的「同步手机通知」白名单通道。
         if (!hasFocusParam(n.extras)) {
-            return;
+            return false;
         }
 
-        // 百度地图非打车通知快速通道：非打车交由 BaiduTransitHook + BaiduTransitBridge 直接接管
+        // 百度地图非打车焦点通知：已由 BaiduTransitHook + BaiduTransitBridge 直接接管流体云，
+        // 返回 true 阻止原普通通知通道重复推送。
         if (BaiduTransitHook.BAIDU_MAP_PKG.equals(pkg)) {
             final Bundle ex = n.extras;
             final String quickTitle = ex != null ? String.valueOf(ex.getCharSequence(Notification.EXTRA_TITLE, "")) : "";
             final String quickText = ex != null ? String.valueOf(ex.getCharSequence(Notification.EXTRA_TEXT, "")) : "";
             final String quickTicker = n.tickerText != null ? n.tickerText.toString() : "";
             if (!FluidTemplateRouter.isBaiduTaxiNotification(quickTitle, quickText + " " + quickTicker)) {
-                return;
+                return true;
             }
         }
 
         final boolean isFocusProxy = MIUI_FOCUS_PROXY_PKG.equals(pkg);
         final boolean directlyWhitelisted = !isFocusProxy && FluidInjector.isWhitelisted(cl, pkg);
         if (!directlyWhitelisted && !isFocusProxy) {
-            return;
+            return false;
         }
 
         final String[] text = FluidInjector.extractText(sbn);
@@ -317,7 +326,7 @@ final class NotificationBridge {
                 ? pkg
                 : mapFocusProxyToWhitelistedPkg(cl, title, body);
         if (targetPkg == null) {
-            return;
+            return false;
         }
 
         // 百度地图除打车外的全部场景（公交/地铁/步行/骑行/驾车/巡航红绿灯）已改由 BaiduTransitHook
@@ -325,13 +334,13 @@ final class NotificationBridge {
         // 仅保留百度打车/网约车通知继续走通知桥接。
         if (BaiduTransitHook.BAIDU_MAP_PKG.equals(targetPkg)
                 && !FluidTemplateRouter.isBaiduTaxiNotification(title, body)) {
-            Log.d(TAG, "[BRIDGE] ignored non-taxi BaiduMap notification (handled by BaiduTransitHook): "
+            Log.d(TAG, "[BRIDGE] ignored non-taxi BaiduMap focus notification (handled by BaiduTransitHook): "
                     + title);
-            return;
+            return true;
         }
 
         if (isDuplicate(sbn, title, body)) {
-            return;
+            return true;
         }
 
         Log.i(TAG, "[BRIDGE] whitelisted notification: srcPkg=" + pkg
@@ -349,7 +358,7 @@ final class NotificationBridge {
         if (spec == null) {
             Log.d(TAG, "[BRIDGE] ignored non-template notification: pkg=" + targetPkg
                     + ", title=" + title);
-            return;
+            return false;
         }
         final String key = keyOf(sbn);
         final boolean first = !isInjected(sbn);
@@ -377,7 +386,9 @@ final class NotificationBridge {
                     + ", vibrate=" + shouldVibrate
                     + " (first=" + first + ", navMeters=" + spec.navMeters
                     + ", navBucket=" + spec.navBucket + ")");
+            return true;
         }
+        return false;
     }
 
     /**
