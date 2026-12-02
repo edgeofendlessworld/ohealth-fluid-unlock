@@ -105,6 +105,14 @@ final class BaiduTransitBridge {
         boolean inTransfer = false;
         long lastBindMs = 0L;
 
+        // 换乘步行/骑行引导信息（type=9 transferWalkBikeInfo）
+        String transferGuideInfo = "";
+        String transferDisInfo = "";
+        String transferNextDisInfo = "";
+        String transferTimeInfo = "";
+        String transferIconBase64 = "";
+        int transferBwalkFlag = 0;
+
         // 实时候车信息（type=4）
         String rtLineName = "";
         String rtStationName = "";
@@ -138,6 +146,12 @@ final class BaiduTransitBridge {
             etaText = "";
             inTransfer = false;
             lastBindMs = 0L;
+            transferGuideInfo = "";
+            transferDisInfo = "";
+            transferNextDisInfo = "";
+            transferTimeInfo = "";
+            transferIconBase64 = "";
+            transferBwalkFlag = 0;
             rtLineName = "";
             rtStationName = "";
             rtRemainStations = -1;
@@ -166,6 +180,16 @@ final class BaiduTransitBridge {
         StepInfo nextTransitStep() {
             final int start = Math.max(0, stepIndex + 1);
             for (int i = start; i < steps.size(); i++) {
+                if (!steps.get(i).lineName.isEmpty()) {
+                    return steps.get(i);
+                }
+            }
+            return null;
+        }
+
+        StepInfo prevTransitStep() {
+            final int end = Math.min(steps.size() - 1, stepIndex - 1);
+            for (int i = end; i >= 0; i--) {
                 if (!steps.get(i).lineName.isEmpty()) {
                     return steps.get(i);
                 }
@@ -509,12 +533,20 @@ final class BaiduTransitBridge {
                     pushTransitCard(cl, sBusSession, false);
                 }
                 return;
-            case 9: // TRANSFER
+            case 9: // TRANSFER（换乘提示 + transferWalkBikeInfo 换乘步行/骑行引导）
                 sBusSession.inTransfer = true;
+                parseBindData(root, sBusSession);
+                parseTransferWalkBike(root, sBusSession);
                 pushTransitCard(cl, sBusSession, true);
                 return;
             case 10: // TRANSFER_END
                 sBusSession.inTransfer = false;
+                sBusSession.transferGuideInfo = "";
+                sBusSession.transferDisInfo = "";
+                sBusSession.transferNextDisInfo = "";
+                sBusSession.transferTimeInfo = "";
+                sBusSession.transferIconBase64 = "";
+                sBusSession.transferBwalkFlag = 0;
                 return;
             default:
                 return;
@@ -1049,15 +1081,44 @@ final class BaiduTransitBridge {
             if (item instanceof JSONObject) {
                 addStepIfVehicle((JSONObject) item, session.steps);
             } else if (item instanceof JSONArray) {
+                // 保持 steps 索引与 extBindDataInfo.step_index 严格 1:1 对齐：
+                // 同一步骤的多个备选车次（JSONArray）只取首选车次，避免后续换乘段 step_index 全部错位。
                 final JSONArray sub = (JSONArray) item;
+                JSONObject chosen = null;
                 for (int j = 0; j < sub.length(); j++) {
                     final JSONObject obj = sub.optJSONObject(j);
                     if (obj != null) {
-                        addStepIfVehicle(obj, session.steps);
+                        if (chosen == null) {
+                            chosen = obj;
+                        }
+                        if (obj.optJSONObject("vehicle") != null) {
+                            chosen = obj;
+                            break;
+                        }
                     }
                 }
+                if (chosen != null) {
+                    addStepIfVehicle(chosen, session.steps);
+                } else {
+                    session.steps.add(new StepInfo());
+                }
+            } else {
+                session.steps.add(new StepInfo());
             }
         }
+    }
+
+    private static void parseTransferWalkBike(JSONObject root, TransitSession session) {
+        final JSONObject tw = root.optJSONObject("transferWalkBikeInfo");
+        if (tw == null) {
+            return;
+        }
+        session.transferGuideInfo = tw.optString("guideInfo", "").trim();
+        session.transferDisInfo = tw.optString("disInfo", "").trim();
+        session.transferNextDisInfo = tw.optString("nextDisInfo", "").trim();
+        session.transferTimeInfo = tw.optString("timeInfo", "").trim();
+        session.transferIconBase64 = tw.optString("icon", "").trim();
+        session.transferBwalkFlag = tw.optInt("bwalkFlag", 0);
     }
 
     private static void addStepIfVehicle(JSONObject stepObj, List<StepInfo> out) {
@@ -1239,8 +1300,51 @@ final class BaiduTransitBridge {
         final int vibFp;
 
         if (isTransferEvent) {
-            spec = new FluidTemplateSpec("transit-arrive", "center:public-transit-arrive");
             final String nextLine = nextStep != null ? nextStep.lineName : "";
+            final String transferMode = s.transferBwalkFlag != 0 ? "bike" : "walk";
+            // 若 type=9 附带了 transferWalkBikeInfo（换乘步行/骑行实时转向引导），直接走 2 节点换乘引导卡
+            if (!s.transferGuideInfo.isEmpty() || !s.transferNextDisInfo.isEmpty()) {
+                final String[] lines = splitNavTwoLines(s.transferNextDisInfo, s.transferGuideInfo);
+                final String line1 = !lines[0].isEmpty() ? lines[0]
+                        : (!nextLine.isEmpty() ? ("换乘 " + nextLine) : "步行换乘");
+                final String line2 = !nextLine.isEmpty()
+                        ? ("换乘 " + nextLine + (!s.entrancePort.isEmpty() ? (" · " + s.entrancePort) : ""))
+                        : (!lines[1].isEmpty() ? lines[1] : "前往换乘站");
+                final String remainSummary = buildRemainSummary(
+                        !s.transferDisInfo.isEmpty() ? s.transferDisInfo : s.remainDis,
+                        !s.transferTimeInfo.isEmpty() ? s.transferTimeInfo : s.etaText,
+                        !nextLine.isEmpty() ? ("换乘 " + nextLine) : "步行换乘");
+                final String distInd = !s.transferNextDisInfo.isEmpty()
+                        ? s.transferNextDisInfo
+                        : (!s.transferDisInfo.isEmpty() ? s.transferDisInfo : "换乘中");
+                final byte[] arrowPng = decodeOrFallbackArrow(
+                        s.transferIconBase64, s.transferGuideInfo + " " + s.transferNextDisInfo);
+                final FluidTemplateSpec walkSpec = build2NodeNavSpec(
+                        "transit-transfer-walk",
+                        transferMode,
+                        line1,
+                        line2,
+                        remainSummary,
+                        distInd,
+                        s.transferGuideInfo + " " + s.transferNextDisInfo,
+                        arrowPng,
+                        appIcon,
+                        0,
+                        0xFFFF9800,
+                        0
+                );
+                final String etaShort = compactEtaLabel(
+                        !s.transferTimeInfo.isEmpty() ? s.transferTimeInfo : s.etaText);
+                if (!etaShort.isEmpty() && !etaShort.equals(walkSpec.indicatorText)) {
+                    walkSpec.addText("B0", etaShort, 0xFFFFD166, 0);
+                    walkSpec.indicatorRightText = etaShort;
+                    walkSpec.indicatorRightColor = 0xFFFFD166;
+                }
+                injectBusIfChanged(cl, s, line1, line2, walkSpec, 8300 + Math.max(0, s.stepIndex));
+                return;
+            }
+
+            spec = new FluidTemplateSpec("transit-arrive", "center:public-transit-arrive");
             final String statusText = nextLine.isEmpty() ? "请准备换乘" : ("换乘 " + nextLine);
             final String mainTitle = !s.curStation.isEmpty() ? s.curStation : endName;
             title = mainTitle + " " + statusText;
@@ -1253,9 +1357,19 @@ final class BaiduTransitBridge {
             ));
             spec.addText("C2", statusText, 0xFFFFD166, 0);
             spec.addText("C1", body, 0xCCFFFFFF, 0);
-            spec.indicatorText = shortStr(mainTitle, 6);
-            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
-            spec.addText("B0", "换乘", 0xFFFFD166, 0);
+            spec.indicatorText = "请换乘";
+            spec.addText("B", spec.indicatorText, 0xFFFFD166, 0);
+            final String transferRight = compactEtaLabel(!s.etaText.isEmpty() ? s.etaText : s.totalDur);
+            if (!transferRight.isEmpty()) {
+                spec.addText("B0", transferRight, 0xFF66E0A3, 0);
+                spec.indicatorRightText = transferRight;
+                spec.indicatorRightColor = 0xFF66E0A3;
+            } else if (!mainTitle.isEmpty()) {
+                final String stRight = shortStr(mainTitle, 6);
+                spec.addText("B0", stRight, 0xFFFFFFFF, 0);
+                spec.indicatorRightText = stRight;
+                spec.indicatorRightColor = 0xFFFFFFFF;
+            }
             spec.addImage("D1", icon, false);
             spec.addImage("A1", icon, false);
             spec.setGradient(0xFF472B08, 0xFF1A1105);
@@ -1266,32 +1380,55 @@ final class BaiduTransitBridge {
         } else if (isArrived) {
             spec = new FluidTemplateSpec("transit-arrive", "center:public-transit-arrive");
             final String mainTitle = !s.curStation.isEmpty() ? s.curStation : endName;
-            final String statusText = !s.exitPort.isEmpty()
-                    ? ("已到站 · " + s.exitPort) : "已到站 · 请下车";
-            title = lineName + " " + mainTitle;
+            final String nextLine = nextStep != null ? nextStep.lineName : "";
+            final String statusText;
+            if (hasTransfer && !nextLine.isEmpty()) {
+                statusText = "下车换乘 " + nextLine
+                        + (!s.exitPort.isEmpty() ? (" · " + s.exitPort) : "");
+            } else if (hasTransfer) {
+                statusText = !s.exitPort.isEmpty() ? ("已到换乘站 · " + s.exitPort) : "已到换乘站 · 请下车换乘";
+            } else {
+                statusText = !s.exitPort.isEmpty() ? ("已到站 · " + s.exitPort) : "已到站 · 请下车";
+            }
+            title = (hasTransfer ? "换乘 " : (lineName + " ")) + mainTitle;
             body = statusText;
 
-            spec.addSpanText("B1", title, Arrays.asList(
-                    new FluidTemplateSpec.SpanItem(" " + lineName + " ", 0xFFFFFFFF, lineColor),
-                    new FluidTemplateSpec.SpanItem(" " + mainTitle, 0xFFFFFFFF, 0)
-            ));
-            spec.addText("C2", statusText, 0xFF66E0A3, 0);
-            spec.addText("C1", statusText, 0xCCFFFFFF, 0);
-            spec.indicatorText = "已到站";
-            spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
-            if (!mainTitle.isEmpty()) {
-                final String rightSt = shortStr(mainTitle, 6);
-                spec.addText("B0", rightSt, 0xFFFFFFFF, 0);
-                spec.indicatorRightText = rightSt;
-                spec.indicatorRightColor = 0xFFFFFFFF;
+            if (hasTransfer) {
+                spec.addSpanText("B1", title, Arrays.asList(
+                        new FluidTemplateSpec.SpanItem(" 换乘 ", 0xFFFFFFFF, 0xFFFF9800),
+                        new FluidTemplateSpec.SpanItem(" " + mainTitle, 0xFFFFFFFF, 0)
+                ));
+                spec.addText("C2", statusText, 0xFFFFD166, 0);
+                spec.addText("C1", statusText, 0xCCFFFFFF, 0);
+                spec.indicatorText = "已到站";
+                spec.addText("B", spec.indicatorText, 0xFFFFD166, 0);
+                spec.addText("B0", "去换乘", 0xFFFFD166, 0);
+                spec.indicatorRightText = "去换乘";
+                spec.indicatorRightColor = 0xFFFFD166;
+                spec.setGradient(0xFF472B08, 0xFF1A1105);
+            } else {
+                spec.addSpanText("B1", title, Arrays.asList(
+                        new FluidTemplateSpec.SpanItem(" " + lineName + " ", 0xFFFFFFFF, lineColor),
+                        new FluidTemplateSpec.SpanItem(" " + mainTitle, 0xFFFFFFFF, 0)
+                ));
+                spec.addText("C2", statusText, 0xFF66E0A3, 0);
+                spec.addText("C1", statusText, 0xCCFFFFFF, 0);
+                spec.indicatorText = "已到站";
+                spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
+                if (!mainTitle.isEmpty()) {
+                    final String rightSt = shortStr(mainTitle, 6);
+                    spec.addText("B0", rightSt, 0xFFFFFFFF, 0);
+                    spec.indicatorRightText = rightSt;
+                    spec.indicatorRightColor = 0xFFFFFFFF;
+                }
+                spec.setGradient(isSubway ? 0xFF083B22 : 0xFF072D4A, 0xFF05131E);
             }
             spec.addImage("D1", icon, false);
             spec.addImage("A1", icon, false);
-            spec.setGradient(isSubway ? 0xFF083B22 : 0xFF072D4A, 0xFF05131E);
             spec.legacyB1 = title;
             spec.legacyC1 = statusText;
             spec.defaultC = title;
-            vibFp = 8200;
+            vibFp = hasTransfer ? (8300 + Math.max(0, s.stepIndex)) : 8200;
         } else {
             spec = new FluidTemplateSpec("public-transit", "center:public-transit1");
             final String curNode = !s.curStation.isEmpty()
@@ -1313,10 +1450,14 @@ final class BaiduTransitBridge {
             } else if (!startName.isEmpty()) {
                 sub.append("上车站 ").append(startName);
             }
-            if (!s.exitPort.isEmpty()) {
+            if (hasTransfer && nextStep != null && !nextStep.lineName.isEmpty()) {
+                if (sub.length() > 0) sub.append(" · ");
+                sub.append("换乘").append(nextStep.lineName);
+            } else if (!s.exitPort.isEmpty()) {
                 if (sub.length() > 0) sub.append(" · ");
                 sub.append(s.exitPort);
-            } else if (!s.etaText.isEmpty()) {
+            }
+            if (!s.etaText.isEmpty()) {
                 if (sub.length() > 0) sub.append(" · ");
                 sub.append(s.etaText);
             }
@@ -1329,19 +1470,22 @@ final class BaiduTransitBridge {
             spec.addText("C1", body, 0xCCFFFFFF, 0);
             spec.addText("C2", body, 0xCCFFFFFF, 0);
 
-            // 真实站点进度条：当前站 → 下一站 → 下车站/换乘站
+            // 真实站点进度条：当前站 → 下一站 → 下车站/换乘站（换乘段终点使用下程线路色与换乘徽标）
+            final int endNodeColor = (hasTransfer && nextStep != null)
+                    ? (nextStep.isSubway ? 0xFF18C964 : 0xFF009DFF)
+                    : lineColor;
             final String[] nodes;
             final int[] colors;
             final boolean[] transfers;
             final int[] types;
             if (sameStationName(midNode, endName)) {
                 nodes = new String[]{shortStr(curNode, 6), shortStr(endName, 6)};
-                colors = new int[]{lineColor, lineColor};
+                colors = new int[]{lineColor, endNodeColor};
                 transfers = new boolean[]{false, hasTransfer};
                 types = new int[]{0, 2};
             } else {
                 nodes = new String[]{shortStr(curNode, 6), shortStr(midNode, 6), shortStr(endName, 6)};
-                colors = new int[]{lineColor, lineColor, lineColor};
+                colors = new int[]{lineColor, lineColor, endNodeColor};
                 transfers = new boolean[]{false, false, hasTransfer};
                 types = new int[]{0, 1, 2};
             }
@@ -1381,39 +1525,58 @@ final class BaiduTransitBridge {
         injectBusIfChanged(cl, s, title, body, spec, vibFp);
     }
 
-    /** 公交/地铁行程中的步行衔接段（步行前往上车站或步行前往终点）。 */
+    /** 公交/地铁行程中的步行衔接段（含两段乘车之间的「换乘步行」以及起终点步行）。 */
     private static void pushTransitWalkStepCard(ClassLoader cl, TransitSession s, StepInfo nextStep) {
+        final StepInfo prevStep = s.prevTransitStep();
+        final boolean isTransferWalk = prevStep != null && nextStep != null
+                && !nextStep.lineName.isEmpty();
         final String destName = !s.endPointName.isEmpty()
                 ? s.endPointName
                 : (nextStep != null && !nextStep.startName.isEmpty() ? nextStep.startName : "目的地");
-        final String line1 = (s.isFinalStep && s.isEndPoint)
-                ? "已到达目的地"
-                : ("步行前往 " + shortStr(destName, 8));
-        final String line2 = (nextStep != null && !nextStep.lineName.isEmpty())
-                ? ("随后乘坐 " + nextStep.lineName + (!s.entrancePort.isEmpty() ? (" · " + s.entrancePort) : ""))
-                : (!s.remainDis.isEmpty() ? ("本段剩余 " + s.remainDis) : "步行衔接");
+        final String line1;
+        final String line2;
+        if (s.isFinalStep && s.isEndPoint) {
+            line1 = "已到达目的地";
+            line2 = "本次行程结束";
+        } else if (isTransferWalk) {
+            line1 = "换乘 " + nextStep.lineName;
+            line2 = "步行前往 " + shortStr(destName, 8)
+                    + (!s.entrancePort.isEmpty() ? (" · " + s.entrancePort) : "");
+        } else {
+            line1 = "步行前往 " + shortStr(destName, 8);
+            line2 = (nextStep != null && !nextStep.lineName.isEmpty())
+                    ? ("随后乘坐 " + nextStep.lineName + (!s.entrancePort.isEmpty() ? (" · " + s.entrancePort) : ""))
+                    : (!s.remainDis.isEmpty() ? ("本段剩余 " + s.remainDis) : "步行衔接");
+        }
         final String remainSummary = buildRemainSummary(
                 !s.remainDis.isEmpty() ? ("剩余" + s.remainDis) : s.totalDis,
                 !s.etaText.isEmpty() ? s.etaText : s.totalDur,
-                "步行前往");
+                isTransferWalk ? "步行换乘" : "步行前往");
 
         final byte[] arrowPng = FluidTemplateRouter.turnArrowPng("直行");
         final byte[] appIcon = FluidInjector.appIconPng(BaiduTransitHook.BAIDU_MAP_PKG);
         final FluidTemplateSpec spec = build2NodeNavSpec(
-                "transit-walk",
+                isTransferWalk ? "transit-transfer-walk" : "transit-walk",
                 "walk",
                 line1,
                 line2,
                 remainSummary,
-                s.remainDis,
+                !s.remainDis.isEmpty() ? s.remainDis : (isTransferWalk ? "换乘中" : ""),
                 "直行",
                 arrowPng,
                 appIcon,
                 (s.isFinalStep && s.isEndPoint) ? 100 : 0,
-                0xFF2B8CFF,
+                isTransferWalk ? 0xFFFF9800 : 0xFF2B8CFF,
                 0
         );
-        final int vibFp = (s.isFinalStep && s.isEndPoint) ? 8200 : 8100;
+        final String compactEta = compactEtaLabel(!s.etaText.isEmpty() ? s.etaText : s.totalDur);
+        if (!compactEta.isEmpty() && !compactEta.equals(spec.indicatorText)) {
+            spec.addText("B0", compactEta, isTransferWalk ? 0xFFFFD166 : 0xFF66E0A3, 0);
+            spec.indicatorRightText = compactEta;
+            spec.indicatorRightColor = isTransferWalk ? 0xFFFFD166 : 0xFF66E0A3;
+        }
+        final int vibFp = (s.isFinalStep && s.isEndPoint) ? 8200
+                : (isTransferWalk ? (8300 + Math.max(0, s.stepIndex)) : 8100);
         injectBusIfChanged(cl, s, line1, line2, spec, vibFp);
     }
 

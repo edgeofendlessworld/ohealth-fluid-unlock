@@ -66,6 +66,12 @@ final class FluidTemplateRouter {
     private static final Pattern TRANSIT_LINE_PATTERN = Pattern.compile(
             "(\\d{1,4}路|\\d{1,2}号线|快线\\d+号?|BRT\\d*|地铁[\\u4e00-\\u9fa50-9]{1,6}线)");
 
+    private static final Pattern TRANSFER_LINE_PATTERN = Pattern.compile(
+            "(?:换乘|转乘|改乘)[：:\\s]*([A-Za-z]?\\d{1,4}路|(?:地铁)?\\d{1,2}号线|S\\d+号线|快线\\d+号?|BRT\\d*|地铁[\\u4e00-\\u9fa50-9]{1,6}线)");
+
+    private static final Pattern TRANSFER_STATION_PATTERN = Pattern.compile(
+            "(?:在|至|到)\\s*([\\u4e00-\\u9fa5A-Za-z0-9]{2,10}?)(?:站)?\\s*(?:换乘|转乘)");
+
     private static final Pattern STOPS_LEFT_PATTERN = Pattern.compile(
             "(?:还有|距离下车|距下车|距离目的地|距目的地|距|剩余|剩|还差|再坐)\\s*(\\d{1,2}|两|一)\\s*站"
                     + "|(\\d{1,2}|两|一)\\s*站(?:后下车|后换乘|下车|换乘|到达|到站)");
@@ -317,7 +323,16 @@ final class FluidTemplateRouter {
         final byte[] transitIcon = appIcon != null ? appIcon
                 : drawBadgePng(isSubway ? "铁" : "公", lineColor, 120);
 
-        // 3a) 已到站 / 即将到站 → center:public-transit-arrive
+        final String transferLine = firstGroup(TRANSFER_LINE_PATTERN, all);
+        final String transferStation = firstGroup(TRANSFER_STATION_PATTERN, all);
+        final boolean hasTransfer = all.contains("换乘") || all.contains("转乘") || !transferLine.isEmpty();
+        final boolean transferIsSubway = transferLine.contains("地铁") || transferLine.contains("号线")
+                || transferLine.contains("轻轨");
+        final int transferLineColor = !transferLine.isEmpty()
+                ? (transferIsSubway ? 0xFF18C964 : 0xFF009DFF)
+                : 0xFFFF9800;
+
+        // 3a) 已到站 / 即将到站（含到站换乘）→ center:public-transit-arrive
         final boolean isArrivedNow = all.contains("已到站") || all.contains("已到达")
                 || all.contains("请下车") || all.contains("本站下车") || stopsNum == 0;
         final boolean isArrivingSoon = all.contains("即将到站") || all.contains("准备下车")
@@ -325,24 +340,43 @@ final class FluidTemplateRouter {
         if (isArrivedNow || isArrivingSoon) {
             final FluidTemplateSpec spec = new FluidTemplateSpec(
                     "transit-arrive", "center:public-transit-arrive");
-            final String statusText = isArrivedNow ? "已到站" : "即将到站";
-            final String mainTitle = !nextStation.isEmpty() ? nextStation
-                    : (!line.isEmpty() ? line : (title.isEmpty() ? statusText : title));
+            final String statusText;
+            if (hasTransfer && !transferLine.isEmpty()) {
+                statusText = (isArrivedNow ? "下车换乘 " : "即将换乘 ") + transferLine;
+            } else if (hasTransfer) {
+                statusText = isArrivedNow ? "已到换乘站 · 请换乘" : "即将到达换乘站";
+            } else {
+                statusText = isArrivedNow ? "已到站" : "即将到站";
+            }
+            final String mainTitle = !transferStation.isEmpty() ? transferStation
+                    : (!nextStation.isEmpty() ? nextStation
+                    : (!line.isEmpty() ? line : (title.isEmpty() ? statusText : title)));
 
-            if (!line.isEmpty()) {
+            if (hasTransfer) {
+                spec.addSpanText("B1", "换乘 " + mainTitle, Arrays.asList(
+                        new FluidTemplateSpec.SpanItem(" 换乘 ", 0xFFFFFFFF, 0xFFFF9800),
+                        new FluidTemplateSpec.SpanItem(" " + mainTitle, 0xFFFFFFFF, 0)
+                ));
+                spec.addText("C2", statusText, 0xFFFFD166, 0);
+            } else if (!line.isEmpty()) {
                 spec.addSpanText("B1", line + " " + mainTitle, Arrays.asList(
                         new FluidTemplateSpec.SpanItem(" " + line + " ", 0xFFFFFFFF, lineColor),
                         new FluidTemplateSpec.SpanItem(" " + mainTitle, 0xFFFFFFFF, 0)
                 ));
+                spec.addText("C2", statusText, 0xFF66E0A3, 0);
             } else {
                 spec.addText("B1", mainTitle);
+                spec.addText("C2", statusText, 0xFF66E0A3, 0);
             }
-            spec.addText("C2", statusText, 0xFF66E0A3, 0);
             spec.addText("C1", body.isEmpty() ? statusText : body, 0xCCFFFFFF, 0);
             // 桌面指示窗不显示车次/地铁线路名
-            spec.indicatorText = statusText;
-            spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
-            if (!nextStation.isEmpty()) {
+            spec.indicatorText = isArrivedNow ? "已到站" : "即将到站";
+            spec.addText("B", spec.indicatorText, hasTransfer ? 0xFFFFD166 : 0xFF66E0A3, 0);
+            if (hasTransfer) {
+                spec.addText("B0", "去换乘", 0xFFFFD166, 0);
+                spec.indicatorRightText = "去换乘";
+                spec.indicatorRightColor = 0xFFFFD166;
+            } else if (!nextStation.isEmpty()) {
                 final String rightSt = shortSummary(nextStation, 6);
                 spec.addText("B0", rightSt, 0xFFFFFFFF, 0);
                 spec.indicatorRightText = rightSt;
@@ -351,7 +385,8 @@ final class FluidTemplateRouter {
 
             spec.addImage("D1", transitIcon, false);
             spec.addImage("A1", transitIcon, false);
-            spec.setGradient(isSubway ? 0xFF083B22 : 0xFF072D4A, 0xFF05131E);
+            spec.setGradient(hasTransfer ? 0xFF472B08 : (isSubway ? 0xFF083B22 : 0xFF072D4A),
+                    hasTransfer ? 0xFF1A1105 : 0xFF05131E);
             spec.legacyB1 = mainTitle;
             spec.legacyC1 = statusText;
             spec.defaultC = mainTitle;
@@ -360,8 +395,8 @@ final class FluidTemplateRouter {
             return spec;
         }
 
-        // 3b) 实时车辆到站（候车中：还有 N 站 / N 分钟）→ center:realtime_vehicle_arrival
-        if (!stopsStr.isEmpty() || (!etaMin.isEmpty() && !all.contains("下一站"))) {
+        // 3b) 实时车辆到站（候车中：还有 N 站 / N 分钟；非换乘乘车态）→ center:realtime_vehicle_arrival
+        if (!hasTransfer && (!stopsStr.isEmpty() || (!etaMin.isEmpty() && !all.contains("下一站")))) {
             final FluidTemplateSpec spec = new FluidTemplateSpec(
                     "realtime-vehicle", "center:realtime_vehicle_arrival");
             final String routeLabel = line.isEmpty() ? (title.isEmpty() ? "实时公交" : title) : line;
@@ -406,13 +441,14 @@ final class FluidTemplateRouter {
             return spec;
         }
 
-        // 3c) 乘车中多站进度 → center:public-transit1 + TransitProcessSpec
+        // 3c) 乘车中多站进度（含公交/地铁换乘双色节点）→ center:public-transit1 + TransitProcessSpec
         final FluidTemplateSpec spec = new FluidTemplateSpec(
                 "public-transit", "center:public-transit1");
         final String curNode = !line.isEmpty() ? line : "当前";
         final String midNode = !nextStation.isEmpty() ? nextStation : "下一站";
-        final boolean transfer = all.contains("换乘");
-        final String endNode = transfer ? "换乘站" : "下车站";
+        final String endNode = !transferStation.isEmpty()
+                ? shortSummary(transferStation, 6)
+                : (hasTransfer ? "换乘站" : "下车站");
 
         if (!line.isEmpty()) {
             spec.addSpanText("B1", line + " " + midNode, Arrays.asList(
@@ -422,17 +458,24 @@ final class FluidTemplateRouter {
         } else {
             spec.addText("B1", title.isEmpty() ? midNode : title);
         }
-        spec.addText("C1", body.isEmpty() ? midNode : body, 0xCCFFFFFF, 0);
-        spec.addText("C2", body.isEmpty() ? midNode : body, 0xCCFFFFFF, 0);
+        final String subBody;
+        if (hasTransfer && !transferLine.isEmpty()) {
+            subBody = body.isEmpty() ? ("换乘 " + transferLine)
+                    : (body.contains(transferLine) ? body : (body + " · 换乘" + transferLine));
+        } else {
+            subBody = body.isEmpty() ? midNode : body;
+        }
+        spec.addText("C1", subBody, 0xCCFFFFFF, 0);
+        spec.addText("C2", subBody, 0xCCFFFFFF, 0);
 
         spec.transitProcess = new FluidTemplateSpec.TransitProcessSpec(
                 new String[]{curNode, midNode, endNode},
-                new int[]{lineColor, lineColor, lineColor},
-                new boolean[]{false, false, transfer},
+                new int[]{lineColor, lineColor, hasTransfer ? transferLineColor : lineColor},
+                new boolean[]{false, false, hasTransfer},
                 new int[]{0, 1, 2},
                 1,
                 true,
-                transfer
+                hasTransfer
         );
 
         // 桌面指示窗不显示车次/地铁线路名，只保留「剩余几站 + 剩余时间」
