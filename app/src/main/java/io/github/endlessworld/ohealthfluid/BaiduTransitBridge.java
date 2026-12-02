@@ -1277,9 +1277,14 @@ final class BaiduTransitBridge {
             ));
             spec.addText("C2", statusText, 0xFF66E0A3, 0);
             spec.addText("C1", statusText, 0xCCFFFFFF, 0);
-            spec.indicatorText = shortStr(lineName, 6);
-            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
-            spec.addText("B0", "已到站", 0xFF66E0A3, 0);
+            spec.indicatorText = "已到站";
+            spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
+            if (!mainTitle.isEmpty()) {
+                final String rightSt = shortStr(mainTitle, 6);
+                spec.addText("B0", rightSt, 0xFFFFFFFF, 0);
+                spec.indicatorRightText = rightSt;
+                spec.indicatorRightColor = 0xFFFFFFFF;
+            }
             spec.addImage("D1", icon, false);
             spec.addImage("A1", icon, false);
             spec.setGradient(isSubway ? 0xFF083B22 : 0xFF072D4A, 0xFF05131E);
@@ -1346,14 +1351,22 @@ final class BaiduTransitBridge {
             spec.transitProcess = new FluidTemplateSpec.TransitProcessSpec(
                     nodes, colors, transfers, types, 0, isAtStation, hasTransfer);
 
-            spec.indicatorText = shortStr(lineName, 6);
-            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+            // 桌面指示窗不显示车次/地铁线路名，只保留「剩余几站 + 剩余时间」
             final String compactEta = compactEtaLabel(!s.etaText.isEmpty() ? s.etaText : s.totalDur);
-            final String rightArc = buildTransitIndicatorRight(remainLabel, compactEta, midNode);
-            if (!rightArc.isEmpty() && !rightArc.equals(spec.indicatorText)) {
-                spec.addText("B0", rightArc, 0xFF66E0A3, 0);
-                spec.indicatorRightText = rightArc;
-                spec.indicatorRightColor = 0xFF66E0A3;
+            if (!remainLabel.isEmpty()) {
+                spec.indicatorText = remainLabel;
+                spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+                if (!compactEta.isEmpty() && !compactEta.equals(spec.indicatorText)) {
+                    spec.addText("B0", compactEta, 0xFF66E0A3, 0);
+                    spec.indicatorRightText = compactEta;
+                    spec.indicatorRightColor = 0xFF66E0A3;
+                }
+            } else if (!compactEta.isEmpty()) {
+                spec.indicatorText = compactEta;
+                spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
+            } else {
+                spec.indicatorText = shortStr(midNode, 6);
+                spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
             }
 
             spec.addImage("D1", icon, false);
@@ -1437,18 +1450,26 @@ final class BaiduTransitBridge {
         spec.addText("G5", "实时", 0xFFFFFFFF, lineColor);
         spec.addText("C1", etaLabel + " " + dirText, 0xCCFFFFFF, 0);
 
+        // 桌面指示窗不显示车次/地铁线路名，只保留「剩余几站 + 剩余时间」
         final String rtCompactEta = s.rtRemainSec > 0
                 ? (Math.max(1, (s.rtRemainSec + 30) / 60) + "分")
                 : compactEtaLabel(s.rtEtwText);
-        final String rtStopsLabel = s.rtRemainStations == 0 ? "进站"
-                : (s.rtRemainStations > 0 ? (s.rtRemainStations + "站") : "");
-        final String rightArc = buildTransitIndicatorRight(rtStopsLabel, rtCompactEta, shortStr(etaLabel, 6));
-        spec.indicatorText = shortStr(routeLabel, 6);
-        spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
-        if (!rightArc.isEmpty() && !rightArc.equals(spec.indicatorText)) {
-            spec.addText("B0", rightArc, 0xFF66E0A3, 0);
-            spec.indicatorRightText = rightArc;
-            spec.indicatorRightColor = 0xFF66E0A3;
+        final String rtStopsLabel = s.rtRemainStations == 0 ? "即将进站"
+                : (s.rtRemainStations > 0 ? ("剩" + s.rtRemainStations + "站") : "");
+        if (!rtStopsLabel.isEmpty()) {
+            spec.indicatorText = rtStopsLabel;
+            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
+            if (!rtCompactEta.isEmpty() && !rtCompactEta.equals(spec.indicatorText)) {
+                spec.addText("B0", rtCompactEta, 0xFF66E0A3, 0);
+                spec.indicatorRightText = rtCompactEta;
+                spec.indicatorRightColor = 0xFF66E0A3;
+            }
+        } else if (!rtCompactEta.isEmpty()) {
+            spec.indicatorText = rtCompactEta;
+            spec.addText("B", spec.indicatorText, 0xFF66E0A3, 0);
+        } else {
+            spec.indicatorText = shortStr(etaLabel, 6);
+            spec.addText("B", spec.indicatorText, 0xFFFFFFFF, 0);
         }
 
         final byte[] appIcon = FluidInjector.appIconPng(BaiduTransitHook.BAIDU_MAP_PKG);
@@ -1771,23 +1792,6 @@ final class BaiduTransitBridge {
         return eta.replace("预计", "").replace("大约", "").replace("约", "")
                 .replace("剩余", "").replace("剩", "").replace("分钟", "分")
                 .replace("小时", "时").replace(" ", "").trim();
-    }
-
-    private static String buildTransitIndicatorRight(String remainLabel, String compactEta, String fallback) {
-        if (!remainLabel.isEmpty() && !compactEta.isEmpty()) {
-            final String full = remainLabel + " " + compactEta;
-            if (full.length() <= 9) {
-                return full;
-            }
-            return remainLabel.replace("剩", "") + " " + compactEta;
-        }
-        if (!remainLabel.isEmpty()) {
-            return remainLabel;
-        }
-        if (!compactEta.isEmpty()) {
-            return compactEta;
-        }
-        return shortStr(fallback, 6);
     }
 
     private static String shortStr(String s, int maxChars) {
