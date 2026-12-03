@@ -668,8 +668,9 @@ final class FluidTemplateRouter {
             final String islandRight = focus.islandRightText.trim();
             if (!islandLeft.isEmpty()) {
                 leftLabel = shortSummary(islandLeft, 6);
-                rightMetric = !islandRight.isEmpty() && !islandRight.equals(leftLabel)
-                        ? shortSummary(islandRight, 8)
+                final String cleanRight = islandRight.replace("预计", "").replace("送达", "").trim();
+                rightMetric = !cleanRight.isEmpty() && !cleanRight.equals(leftLabel)
+                        ? shortSummary(cleanRight, 8)
                         : (!etaMin.isEmpty() ? (etaMin + "分") : "");
             } else if (!islandRight.isEmpty()) {
                 leftLabel = shortSummary(islandRight, 6);
