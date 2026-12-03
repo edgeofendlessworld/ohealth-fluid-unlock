@@ -653,9 +653,13 @@ final class FluidTemplateRouter {
             spec.indicatorRightColor = effColor;
         }
 
-        final byte[] icon = (focus != null && focus.mainIconPng != null) ? focus.mainIconPng
-                : (appIcon != null ? appIcon : drawBadgePng(isExpress ? "递" : "餐", effColor, 120));
+        // 外卖/淘宝闪购的大卡主图（D1）与桌面指示窗简略/展开图标（A1/A）优先使用应用 Logo；
+        // 进度条滑块 D12 仍保留超级岛下发的骑手/等待图标。
+        final byte[] icon = (appIcon != null) ? appIcon
+                : ((focus != null && focus.mainIconPng != null) ? focus.mainIconPng
+                : drawBadgePng(isExpress ? "递" : "餐", effColor, 120));
         spec.addImage("D1", icon, false);
+        spec.addImage("A", icon, false);
         spec.addImage("A1", icon, false);
 
         spec.setGradient(gradStart, gradEnd);
