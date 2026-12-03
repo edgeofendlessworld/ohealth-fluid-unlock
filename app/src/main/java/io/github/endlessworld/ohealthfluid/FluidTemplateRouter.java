@@ -560,6 +560,8 @@ final class FluidTemplateRouter {
         }
 
         // 品牌主题色（进度条 + 背景渐变）
+        final boolean isTaobaoFlash = "me.ele".equals(pkg)
+                && focus != null && focus.progressColor == 0xFFFF6200;
         final int accentColor;
         final int gradStart;
         final int gradEnd;
@@ -569,7 +571,6 @@ final class FluidTemplateRouter {
             gradEnd = 0xFF171304;
         } else if ("me.ele".equals(pkg)) {
             // 淘宝闪购复用 me.ele 包名但携带橙色主题 #FF6200；饿了么原生为蓝色 #009DFF
-            final boolean isTaobaoFlash = focus != null && focus.progressColor == 0xFFFF6200;
             accentColor = isTaobaoFlash ? 0xFFFF6200 : 0xFF009DFF;
             gradStart = isTaobaoFlash ? 0xFF451E05 : 0xFF072D4A;
             gradEnd = isTaobaoFlash ? 0xFF1A0B03 : 0xFF041320;
@@ -618,48 +619,106 @@ final class FluidTemplateRouter {
         spec.addText("C2", subText, 0xCCFFFFFF, 0);
 
         // 3 段进度条 + D12 进度节点图标：若 HyperOS 焦点通知提供了实时进度与滑块图标则优先使用
-        final int effPercent = (focus != null && focus.hasProgress()) ? focus.progress : percent;
-        final int effStep = (focus != null && focus.hasProgress())
-                ? (effPercent >= 80 ? 3 : (effPercent >= 35 ? 2 : 1))
-                : step;
         final int effColor = (focus != null && focus.progressColor != 0)
                 ? focus.progressColor : accentColor;
         final byte[] d12 = (focus != null && focus.progressIconPng != null)
                 ? focus.progressIconPng
                 : drawProgressDotPng(effColor, isExpress ? "箱" : "骑");
-        spec.process = new FluidTemplateSpec.ProcessSpec(
-                3, effStep, effPercent, 0x33FFFFFF, effColor, d12, nodes);
-
-        // 桌面指示窗左侧 B：短标题直接跟随 focus.title（如「骑手已到店」「取货中」）；
-        // 若 focus.title 较长（如「预计5分钟后接单」）且有超级岛短态（如「待接单」），则用超级岛短态 + 右侧时间（如「待接单 5分」）。
-        final String leftLabel;
-        if (!focusTitle.isEmpty() && focusTitle.length() <= 6) {
-            leftLabel = focusTitle;
-        } else if (!focusIsland.isEmpty()) {
-            leftLabel = shortSummary(focusIsland, 6);
-        } else if (!focusTitle.isEmpty()) {
-            leftLabel = shortSummary(focusTitle, 6);
+        final int effStep;
+        if (isTaobaoFlash) {
+            // 淘宝闪购 3 节点（接单-取货-送达）对应 2 段（ALL_STEPS=2），按小米超级岛 0..100 总进度精确折算到当前段：
+            // 0(待接单)->(1,0), 10(商家接单)->(1,20), 35(骑士接单)->(1,70),
+            // 50(骑士到店)->(2,0) 稳稳停在「取货」节点不回跳, 75(正在配送)->(2,50), 100(已送达)->(2,100) 走到「送达」末尾。
+            // 若该条通知本身不带 progress（如「申请退款成功」），则不下发进度条。
+            if (focus.hasProgress()) {
+                final int rawP = focus.progress;
+                final int segStep;
+                final int segPercent;
+                if (rawP >= 100 || statusAll.contains("已送达")) {
+                    segStep = 2;
+                    segPercent = 100;
+                } else if (rawP >= 50) {
+                    segStep = 2;
+                    segPercent = Math.min(100, (rawP - 50) * 2);
+                } else {
+                    segStep = 1;
+                    segPercent = Math.max(0, rawP * 2);
+                }
+                effStep = segStep;
+                spec.process = new FluidTemplateSpec.ProcessSpec(
+                        2, segStep, segPercent, 0x33FFFFFF, effColor, d12, nodes);
+            } else {
+                effStep = step;
+            }
         } else {
-            leftLabel = !title.isEmpty() ? shortSummary(title, 6) : stageTag;
-        }
-        final String rightMetric = !etaMin.isEmpty() ? (etaMin + "分")
-                : (!dist.isEmpty() ? dist
-                : (!focusIsland.isEmpty() && !focusIsland.equals(leftLabel) ? shortSummary(focusIsland, 6) : ""));
-        spec.indicatorText = leftLabel;
-        spec.addText("B", leftLabel, 0xFFFFFFFF, 0);
-        if (!rightMetric.isEmpty() && !rightMetric.equals(leftLabel) && !leftLabel.contains(rightMetric)) {
-            spec.addText("B0", rightMetric, effColor, 0);
-            spec.indicatorRightText = rightMetric;
-            spec.indicatorRightColor = effColor;
+            final int effPercent = (focus != null && focus.hasProgress()) ? focus.progress : percent;
+            effStep = (focus != null && focus.hasProgress())
+                    ? (effPercent >= 80 ? 3 : (effPercent >= 35 ? 2 : 1))
+                    : step;
+            spec.process = new FluidTemplateSpec.ProcessSpec(
+                    3, effStep, effPercent, 0x33FFFFFF, effColor, d12, nodes);
         }
 
-        // 外卖/淘宝闪购的大卡主图（D1）与桌面指示窗简略/展开图标（A1/A）优先使用应用 Logo；
-        // 进度条滑块 D12 仍保留超级岛下发的骑手/等待图标。
+        final String leftLabel;
+        final String rightMetric;
+        if (isTaobaoFlash) {
+            // 淘宝闪购桌面详细视窗：去掉开头 app logo（仅保留 A1 简略视窗 logo），
+            // 左侧 B 显示橙色阶段标题（商家接单/骑士接单/骑士到店/正在配送/已送达/待接单），右侧 B0 显示到达时间（如 17:01送达）。
+            final String islandLeft = focus.islandLeftText.trim();
+            final String islandRight = focus.islandRightText.trim();
+            if (!islandLeft.isEmpty()) {
+                leftLabel = shortSummary(islandLeft, 6);
+                rightMetric = !islandRight.isEmpty() && !islandRight.equals(leftLabel)
+                        ? shortSummary(islandRight, 8)
+                        : (!etaMin.isEmpty() ? (etaMin + "分") : "");
+            } else if (!islandRight.isEmpty()) {
+                leftLabel = shortSummary(islandRight, 6);
+                rightMetric = !etaMin.isEmpty() ? (etaMin + "分") : "";
+            } else {
+                leftLabel = !focusTitle.isEmpty() ? shortSummary(focusTitle, 6) : stageTag;
+                rightMetric = !etaMin.isEmpty() ? (etaMin + "分") : "";
+            }
+            spec.suppressArcIcon = true;
+            spec.indicatorText = leftLabel;
+            spec.addText("B", leftLabel, effColor, 0);
+            if (!rightMetric.isEmpty() && !rightMetric.equals(leftLabel) && !leftLabel.contains(rightMetric)) {
+                spec.addText("B0", rightMetric, 0xFFFFFFFF, 0);
+                spec.indicatorRightText = rightMetric;
+                spec.indicatorRightColor = 0xFFFFFFFF;
+            }
+        } else {
+            // 桌面指示窗左侧 B：短标题直接跟随 focus.title（如「骑手已到店」「取货中」）；
+            // 若 focus.title 较长（如「预计5分钟后接单」）且有超级岛短态（如「待接单」），则用超级岛短态 + 右侧时间（如「待接单 5分」）。
+            if (!focusTitle.isEmpty() && focusTitle.length() <= 6) {
+                leftLabel = focusTitle;
+            } else if (!focusIsland.isEmpty()) {
+                leftLabel = shortSummary(focusIsland, 6);
+            } else if (!focusTitle.isEmpty()) {
+                leftLabel = shortSummary(focusTitle, 6);
+            } else {
+                leftLabel = !title.isEmpty() ? shortSummary(title, 6) : stageTag;
+            }
+            rightMetric = !etaMin.isEmpty() ? (etaMin + "分")
+                    : (!dist.isEmpty() ? dist
+                    : (!focusIsland.isEmpty() && !focusIsland.equals(leftLabel) ? shortSummary(focusIsland, 6) : ""));
+            spec.indicatorText = leftLabel;
+            spec.addText("B", leftLabel, 0xFFFFFFFF, 0);
+            if (!rightMetric.isEmpty() && !rightMetric.equals(leftLabel) && !leftLabel.contains(rightMetric)) {
+                spec.addText("B0", rightMetric, effColor, 0);
+                spec.indicatorRightText = rightMetric;
+                spec.indicatorRightColor = effColor;
+            }
+        }
+
+        // 外卖/淘宝闪购的大卡主图（D1）与简略指示窗（A1）优先使用应用 Logo；
+        // 淘宝闪购详细视窗按要求去掉开头 app logo（不写入 A 槽位）。
         final byte[] icon = (appIcon != null) ? appIcon
                 : ((focus != null && focus.mainIconPng != null) ? focus.mainIconPng
                 : drawBadgePng(isExpress ? "递" : "餐", effColor, 120));
         spec.addImage("D1", icon, false);
-        spec.addImage("A", icon, false);
+        if (!isTaobaoFlash) {
+            spec.addImage("A", icon, false);
+        }
         spec.addImage("A1", icon, false);
 
         spec.setGradient(gradStart, gradEnd);
