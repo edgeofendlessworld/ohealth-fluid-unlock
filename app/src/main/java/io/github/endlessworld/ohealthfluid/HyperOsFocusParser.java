@@ -68,6 +68,9 @@ final class HyperOsFocusParser {
         String highlightContent = "";
         /** 超级岛 / ticker 短文案（适合直接放手表桌面指示窗 B 槽位）。 */
         String islandText = "";
+        /** 场景/业务标识（如 "foodDelivery" / "food_delivery"）。 */
+        String scene = "";
+        String business = "";
         /** 焦点通知原生进度百分比（0..100）；-1 表示本条通知不带进度条。 */
         int progress = -1;
         /** 多段进度节点数（2 / 3 / 4）；0 表示未指定。 */
@@ -87,6 +90,12 @@ final class HyperOsFocusParser {
 
         boolean hasProgress() {
             return progress >= 0;
+        }
+
+        boolean isFoodDelivery() {
+            return "foodDelivery".equalsIgnoreCase(scene)
+                    || "food_delivery".equalsIgnoreCase(business)
+                    || "takeout".equalsIgnoreCase(business);
         }
     }
 
@@ -126,6 +135,8 @@ final class HyperOsFocusParser {
                 // 优先解析 param_v2（HyperOS 1/2/3 主流协议），再回退 root 顶层（v1 协议）
                 final JSONObject v2 = root.optJSONObject("param_v2");
                 final JSONObject src = v2 != null ? v2 : root;
+                data.scene = firstNonEmpty(root.optString("scene"), src.optString("scene"));
+                data.business = firstNonEmpty(src.optString("business"), root.optString("business"));
 
                 // 1) baseInfo / chatInfo / animTextInfo / coverInfo
                 final JSONObject baseInfo = src.optJSONObject("baseInfo");
@@ -200,28 +211,38 @@ final class HyperOsFocusParser {
                                 prog.optString("colorProgress"), prog.optString("colorProgressEnd")));
                     }
                     if (progressPicKey.isEmpty()) {
-                        progressPicKey = firstNonEmpty(prog.optString("picForward"), prog.optString("picEnd"));
+                        progressPicKey = firstNonEmpty(prog.optString("picForward"),
+                                pickForwardPicFromBundle(pics),
+                                prog.optString("picEnd"));
                     }
                 }
                 if (data.progress < 0 && src.has("progress")) {
                     data.progress = clampPercent(src.optInt("progress", -1));
                 }
 
-                // 5) param_island（HyperOS 2/3 超级岛）与 ticker
+                // 5) param_island（HyperOS 2/3 超级岛）与 ticker / aodTitle
                 String islandPicKey = "";
                 final JSONObject island = src.optJSONObject("param_island");
                 if (island != null) {
+                    if (data.progressColor == 0) {
+                        data.progressColor = parseColorSafe(island.optString("highlightColor"));
+                    }
                     final JSONObject big = island.optJSONObject("bigIslandArea");
                     if (big != null) {
                         final JSONObject right = big.optJSONObject("imageTextInfoRight");
                         final JSONObject left = big.optJSONObject("imageTextInfoLeft");
                         final JSONObject digit = big.optJSONObject("fixedWidthDigitInfo");
+                        final JSONObject directText = big.optJSONObject("textInfo");
                         if (right != null) {
                             final JSONObject ti = right.optJSONObject("textInfo");
                             if (ti != null) {
                                 data.islandText = firstNonEmpty(data.islandText,
                                         ti.optString("title"), ti.optString("content"));
                             }
+                        }
+                        if (data.islandText.isEmpty() && directText != null) {
+                            data.islandText = firstNonEmpty(directText.optString("title"),
+                                    directText.optString("content"));
                         }
                         if (data.islandText.isEmpty() && digit != null) {
                             data.islandText = firstNonEmpty(digit.optString("digit"), digit.optString("content"));
@@ -258,8 +279,18 @@ final class HyperOsFocusParser {
                     }
                 }
                 if (data.islandText.isEmpty()) {
-                    data.islandText = firstNonEmpty(src.optString("ticker"), root.optString("ticker"));
+                    data.islandText = firstNonEmpty(
+                            src.optString("aodTitle"), root.optString("aodTitle"),
+                            src.optString("ticker"), root.optString("ticker"));
                 }
+
+                // 清理淘宝闪购/饿了么等在 baseInfo.title 里带入的 <font color='...'> 富文本标签
+                data.title = stripHtml(data.title);
+                data.content = stripHtml(data.content);
+                data.subContent = stripHtml(data.subContent);
+                data.highlightTitle = stripHtml(data.highlightTitle);
+                data.highlightContent = stripHtml(data.highlightContent);
+                data.islandText = stripHtml(data.islandText);
 
                 // 6) 主图标 key：导航类应用优先取手机超级岛左侧的实时转向箭头（islandPicKey），
                 //    其次再取 picInfo / highlightInfo.picFunction / tickerPic。
@@ -456,6 +487,37 @@ final class HyperOsFocusParser {
             }
         }
         return "";
+    }
+
+    private static String pickForwardPicFromBundle(Bundle pics) {
+        if (pics == null || pics.isEmpty()) {
+            return "";
+        }
+        final String[] candidates = {
+                "miui.focus.pic_forward_wait",
+                "miui.focus.pic_forward",
+                "miui.focus.pic_forward_box"
+        };
+        for (String key : candidates) {
+            if (pics.containsKey(key) && pics.get(key) != null) {
+                return key;
+            }
+        }
+        return "";
+    }
+
+    /** 剥离淘宝闪购/饿了么等在 title 中嵌入的 {@code <font color='...'>...</font>} HTML 标签。 */
+    private static String stripHtml(String s) {
+        if (s == null || s.isEmpty() || s.indexOf('<') < 0) {
+            return s == null ? "" : s.trim();
+        }
+        return s.replaceAll("<[^>]+>", "")
+                .replace("&nbsp;", " ")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .trim();
     }
 
     private static String joinNonEmpty(String sep, String a, String b) {

@@ -146,8 +146,9 @@ final class FluidTemplateRouter {
             return buildRideHailing(pkg, safeTitle, safeBody, appIcon, focus);
         }
 
-        // 5) 外卖 / 快递（3 段进度条）
-        if (isDeliveryOrExpressApp(pkg) || looksLikeDeliveryOrExpress(all)) {
+        // 5) 外卖 / 快递（3 段进度条；显式识别淘宝闪购/饿了么等 foodDelivery 焦点通知）
+        if ((focus != null && focus.isFoodDelivery())
+                || isDeliveryOrExpressApp(pkg) || looksLikeDeliveryOrExpress(all)) {
             return buildDeliveryOrExpress(pkg, safeTitle, safeBody, appIcon, focus);
         }
 
@@ -514,10 +515,11 @@ final class FluidTemplateRouter {
                                                             byte[] appIcon,
                                                             HyperOsFocusParser.FocusData focus) {
         final String all = title + " " + body;
-        final boolean isExpress = "com.heytap.health:express".equals(pkg)
+        final boolean isFoodDeliveryFocus = focus != null && focus.isFoodDelivery();
+        final boolean isExpress = !isFoodDeliveryFocus && ("com.heytap.health:express".equals(pkg)
                 || "com.taobao.taobao".equals(pkg)
                 || all.contains("快递") || all.contains("揽收") || all.contains("驿站")
-                || all.contains("签收") || all.contains("运单") || all.contains("快件");
+                || all.contains("签收") || all.contains("运单") || all.contains("快件"));
 
         final String[] nodes = isExpress
                 ? new String[]{"揽收", "运输", "派送"}
@@ -566,9 +568,11 @@ final class FluidTemplateRouter {
             gradStart = 0xFF3D3206;
             gradEnd = 0xFF171304;
         } else if ("me.ele".equals(pkg)) {
-            accentColor = 0xFF009DFF;
-            gradStart = 0xFF072D4A;
-            gradEnd = 0xFF041320;
+            // 淘宝闪购复用 me.ele 包名但携带橙色主题 #FF6200；饿了么原生为蓝色 #009DFF
+            final boolean isTaobaoFlash = focus != null && focus.progressColor == 0xFFFF6200;
+            accentColor = isTaobaoFlash ? 0xFFFF6200 : 0xFF009DFF;
+            gradStart = isTaobaoFlash ? 0xFF451E05 : 0xFF072D4A;
+            gradEnd = isTaobaoFlash ? 0xFF1A0B03 : 0xFF041320;
         } else if ("com.jingdong.app.mall".equals(pkg)) {
             accentColor = 0xFFFF3B30;
             gradStart = 0xFF421010;
@@ -592,12 +596,21 @@ final class FluidTemplateRouter {
 
         final String etaMin = extractFirstGroup(ETA_MIN_PATTERN, statusAll, "");
         final String dist = distanceText(title, body);
-        // 优先跟随 miui.focus.param 的 title（如「骑手已到店」「取货中」「配送中」），实时反映外卖阶段变化
+        // 优先跟随 miui.focus.param 的 title（如「预计5分钟后接单」「骑手已到店」「取货中」「配送中」）
         final String mainText = !focusTitle.isEmpty() ? focusTitle
                 : (title.isEmpty() ? stageTag : title);
         final String focusContent = (focus != null && !focus.content.isEmpty()) ? focus.content.trim() : "";
-        final String subText = !focusContent.isEmpty() ? focusContent
-                : (body.isEmpty() ? mainText : body);
+        final String focusSub = (focus != null && !focus.subContent.isEmpty()) ? focus.subContent.trim() : "";
+        final String subText;
+        if (!focusContent.isEmpty() && !focusSub.isEmpty() && !focusContent.contains(focusSub)) {
+            subText = focusContent + " · " + focusSub;
+        } else if (!focusContent.isEmpty()) {
+            subText = focusContent;
+        } else if (!focusSub.isEmpty()) {
+            subText = focusSub;
+        } else {
+            subText = body.isEmpty() ? mainText : body;
+        }
 
         // 进度条卡片 B1 保持干净标题（阶段由下方 3 段进度条与节点文案展示，避免胶囊挤占标题宽度）
         spec.addText("B1", mainText, 0xFFFFFFFF, 0);
@@ -617,11 +630,21 @@ final class FluidTemplateRouter {
         spec.process = new FluidTemplateSpec.ProcessSpec(
                 3, effStep, effPercent, 0x33FFFFFF, effColor, d12, nodes);
 
-        // 桌面指示窗左侧 B 跟随 miui.focus.param 的 title（不再写死「备餐中」），右侧 B0 放时间/距离/岛短文案（去重）
-        final String leftLabel = !focusTitle.isEmpty() ? shortSummary(focusTitle, 6)
-                : (!title.isEmpty() ? shortSummary(title, 6) : stageTag);
+        // 桌面指示窗左侧 B：短标题直接跟随 focus.title（如「骑手已到店」「取货中」）；
+        // 若 focus.title 较长（如「预计5分钟后接单」）且有超级岛短态（如「待接单」），则用超级岛短态 + 右侧时间（如「待接单 5分」）。
+        final String leftLabel;
+        if (!focusTitle.isEmpty() && focusTitle.length() <= 6) {
+            leftLabel = focusTitle;
+        } else if (!focusIsland.isEmpty()) {
+            leftLabel = shortSummary(focusIsland, 6);
+        } else if (!focusTitle.isEmpty()) {
+            leftLabel = shortSummary(focusTitle, 6);
+        } else {
+            leftLabel = !title.isEmpty() ? shortSummary(title, 6) : stageTag;
+        }
         final String rightMetric = !etaMin.isEmpty() ? (etaMin + "分")
-                : (!dist.isEmpty() ? dist : (!focusIsland.isEmpty() ? shortSummary(focusIsland, 6) : ""));
+                : (!dist.isEmpty() ? dist
+                : (!focusIsland.isEmpty() && !focusIsland.equals(leftLabel) ? shortSummary(focusIsland, 6) : ""));
         spec.indicatorText = leftLabel;
         spec.addText("B", leftLabel, 0xFFFFFFFF, 0);
         if (!rightMetric.isEmpty() && !rightMetric.equals(leftLabel) && !leftLabel.contains(rightMetric)) {
